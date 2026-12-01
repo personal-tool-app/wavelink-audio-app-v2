@@ -104,7 +104,7 @@ services:
   # An toàn: Mặc định chỉ bind 127.0.0.1, KHÔNG mở cổng 3306 ra ngoài Internet
   # ============================================================================
   db:
-    image: mysql:8.0
+    image: ${MYSQL_IMAGE:-mysql:8.0.36}
     container_name: wavelink-mysql
     restart: unless-stopped
     command: >
