@@ -118,36 +118,53 @@ Khu vực `/admin/*` cung cấp 11 phân hệ quản lý tối ưu cho cả màn
 | Ứng dụng Android (tùy chọn) | React Native Android Shell trong thư mục `mobile/` |
 | Thanh toán | PayOS API & VietQR |
 
-### Chạy trên máy cá nhân (Local Development)
+### Chạy Local bằng Docker (Chỉ cần 1 file `.env.dev`)
 
 1. Tạo file biến môi trường từ mẫu:
    ```bash
-   cp env.dev.example env.dev
+   cp env.dev.example .env.dev
    ```
-2. Khởi chạy Backend API (lắng nghe tại `http://localhost:8080`):
+2. Build & khởi chạy toàn bộ Frontend + Backend + MySQL:
+   ```bash
+   docker compose --env-file .env.dev up -d --build
+   ```
+3. Truy cập ứng dụng tại `http://localhost:5173` (Nginx tự proxy `/api/v1` và `/stream/` vào Backend `8080`).
+
+### Chạy Local trực tiếp không dùng Docker (Go + Vite)
+
+1. Tạo `backend/.env` (dùng SQLite nhẹ cho dev nhanh):
+   ```ini
+   APP_ENV=development
+   PORT=8080
+   ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+   JWT_SECRET=wavelink-dev-secret-jwt-key-local-testing-2026
+   DB_DRIVER=sqlite
+   DB_SOURCE=audio_library.db
+   SEED_DATA=true
+   ```
+2. Khởi chạy Backend API (`http://localhost:8080`):
    ```bash
    cd backend
    go run ./cmd/api
    ```
-3. Khởi chạy Frontend Vite (truy cập tại `http://localhost:5173`):
+3. Khởi chạy Frontend Vite (`http://localhost:5173`):
    ```bash
    cd frontend
    npm install
    npm run dev:vite
    ```
 
-### Chạy bằng Docker Compose
+### Triển khai lên VPS bằng Docker + CI/CD (GHCR Pull & Reverse Proxy SSL)
 
-```bash
-# Môi trường phát triển local
-docker compose --env-file env.dev up -d
-
-# Môi trường VPS (Backend API + MySQL)
-docker compose --env-file env.vps up -d
-
-# Fullstack trên VPS (Frontend Nginx + Backend API + MySQL)
-docker compose --env-file env.vps --profile fullstack up -d
-```
+1. Push code lên nhánh `main` của repo GitHub cá nhân để GitHub Actions build & push 2 image lên `ghcr.io/<github-user>/<repo-name>-backend:latest` và `-frontend:latest`.
+2. Trên VPS (đã cài Docker & Reverse Proxy SSL):
+   ```bash
+   cp env.vps.example env.vps
+   nano env.vps # Cập nhật BACKEND_IMAGE, FRONTEND_IMAGE, JWT_SECRET, MYSQL_*, ADMIN_*, ALLOWED_ORIGINS
+   docker compose --env-file env.vps pull
+   docker compose --env-file env.vps up -d --remove-orphans
+   ```
+3. Cấu hình Nginx/Caddy SSL trên VPS host trỏ `proxy_pass` về `http://127.0.0.1:8088` (tham khảo mẫu tại [deploy/nginx-ssl-vhost.conf.example](./deploy/nginx-ssl-vhost.conf.example)).
 
 ### Kiểm thử
 

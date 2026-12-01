@@ -1,4 +1,5 @@
 import { axiosClient, API_BASE } from '@/lib/axiosClient';
+import { buildWebSocketUrl } from '@/lib/runtimeEnv';
 import { NotificationItem, NotificationPreferences } from '@/types';
 
 const LOCAL_STORAGE_NOTIFS_KEY = 'wavelink_local_notifications';
@@ -213,19 +214,11 @@ export const notificationService = {
     const connect = () => {
       if (closed) return;
       try {
-        let protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        let host = window.location.host;
-        if (API_BASE.startsWith('http://') || API_BASE.startsWith('https://')) {
-          try {
-            const parsed = new URL(API_BASE);
-            host = parsed.host;
-            protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
-          } catch {}
-        } else if (API_BASE.includes('8080') || host.includes('5173') || host.includes('3000')) {
-          host = window.location.hostname + ':8080';
-        }
-
-        const wsUrl = `${protocol}//${host}/api/v1/notifications/ws?token=${encodeURIComponent(token)}`;
+        const wsUrl = buildWebSocketUrl(
+          API_BASE,
+          '/api/v1/notifications/ws',
+          `?token=${encodeURIComponent(token)}`
+        );
         socket = new WebSocket(wsUrl);
 
         socket.onopen = () => {

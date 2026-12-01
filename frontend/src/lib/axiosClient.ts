@@ -1,5 +1,6 @@
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useSiteStatusStore } from '@/stores/siteStatusStore';
+import { getBuildEnvValue, getWindowRuntimeEnv } from '@/lib/runtimeEnv';
 
 let onLiveRecoveredCallback: (() => void) | null = null;
 
@@ -7,63 +8,61 @@ export function registerLiveRecoveryHandler(fn: () => void) {
   onLiveRecoveredCallback = fn;
 }
 
+const normalizeApiUrl = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (trimmed === '/') return '/api/v1';
+  return trimmed.replace(/\/+$/, '');
+};
+
 const resolveApiBase = (): string => {
-  // 1. Runtime Config: Đọc cấu hình môi trường động từ window.__ENV__ (phục vụ Web Hosting zHost không hardcode URL)
-  if (typeof window !== 'undefined') {
-    const runtimeEnv = (window as unknown as { __ENV__?: { VITE_API_BASE_URL?: string; API_BASE_URL?: string } }).__ENV__;
-    const runtimeApi = runtimeEnv?.VITE_API_BASE_URL || runtimeEnv?.API_BASE_URL;
-    if (runtimeApi && runtimeApi.trim().length > 0) {
-      return runtimeApi.trim().replace(/\/+$/, '');
-    }
+  // 1. Runtime Config: Đọc cấu hình môi trường động từ window.__ENV__ (nếu có điền giá trị)
+  const runtimeEnv = getWindowRuntimeEnv();
+  const runtimeApi = runtimeEnv?.VITE_API_BASE_URL || runtimeEnv?.API_BASE_URL;
+  if (runtimeApi && runtimeApi.trim().length > 0) {
+    return normalizeApiUrl(runtimeApi);
   }
 
-  // 2. Phân định domain tự động (Đảm bảo Preview Vercel và Production Hosting tách biệt hoàn toàn, không xung đột)
+  // 2. Build-time variables (Vite import.meta.env hoặc Next.js process.env)
+  const buildApi = getBuildEnvValue(['NEXT_PUBLIC_API_BASE_URL', 'VITE_API_BASE_URL']);
+  if (buildApi) {
+    return normalizeApiUrl(buildApi);
+  }
+
+  // 3. Phân định domain tự động khi không truyền biến môi trường
   if (typeof window !== 'undefined') {
     const hostname = window.location.hostname;
+    const port = window.location.port;
 
-    // A. Môi trường UAT / Preview trên Vercel: Luôn kết nối Backend Render Preview (Aiven MySQL)
+    // A. Môi trường UAT / Preview trên Vercel
     if (hostname.includes('vercel.app')) {
       return 'https://wavelink-audio-app-backend-latest.onrender.com/api/v1';
     }
 
-    // B. Môi trường Production trên Web Hosting zHost: Kết nối Cloudflare Quick Tunnel của Home Server
-    if (hostname.includes('zhost.education')) {
-      return 'https://perth-obj-blackberry-favor.trycloudflare.com/api/v1';
-    }
-
-    // C. Môi trường Cục bộ (Local Development)
-    if (hostname === 'localhost' || hostname === '127.0.0.1') {
+    // B. Chạy Vite dev hoặc Next dev cục bộ (không qua Nginx proxy)
+    if ((hostname === 'localhost' || hostname === '127.0.0.1') && (port === '5173' || port === '3000')) {
       return 'http://localhost:8080/api/v1';
     }
 
-    // D. Chạy trực tiếp trong container port 8080
-    if (window.location.port === '8080' || window.location.origin.includes('8080')) {
+    // C. Mọi tên miền VPS tự host hoặc Nginx reverse proxy cùng origin
+    if (hostname && hostname !== 'localhost' && hostname !== '127.0.0.1') {
       return '/api/v1';
     }
+
+    if (port === '8080' || window.location.origin.includes('8080')) {
+      return '/api/v1';
+    }
+
+    return 'http://localhost:8080/api/v1';
   }
 
-  // 3. Build-time variables (Next.js SSR / Node build / Vite define)
+  // 4. SSR server-side fallback (Next.js)
   if (typeof process !== 'undefined' && process.env) {
-    if (process.env.NEXT_PUBLIC_API_BASE_URL && process.env.NEXT_PUBLIC_API_BASE_URL.trim().length > 0) {
-      return process.env.NEXT_PUBLIC_API_BASE_URL.trim().replace(/\/+$/, '');
+    if (process.env.BACKEND_INTERNAL_URL && process.env.BACKEND_INTERNAL_URL.trim().length > 0) {
+      return `${process.env.BACKEND_INTERNAL_URL.trim().replace(/\/+$/, '')}/api/v1`;
     }
-    if (process.env.VITE_API_BASE_URL && process.env.VITE_API_BASE_URL.trim().length > 0) {
-      return process.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '');
+    if (process.env.VERCEL) {
+      return 'https://wavelink-audio-app-backend-latest.onrender.com/api/v1';
     }
-    if (typeof window === 'undefined') {
-      if (process.env.BACKEND_INTERNAL_URL && process.env.BACKEND_INTERNAL_URL.trim().length > 0) {
-        return `${process.env.BACKEND_INTERNAL_URL.trim().replace(/\/+$/, '')}/api/v1`;
-      }
-      // SSR trên môi trường Vercel: Mặc định trỏ về Render Backend Preview
-      if (process.env.VERCEL) {
-        return 'https://wavelink-audio-app-backend-latest.onrender.com/api/v1';
-      }
-    }
-  }
-
-  // Fallback an toàn cho môi trường cloud Vercel
-  if (typeof process !== 'undefined' && process.env && process.env.VERCEL) {
-    return 'https://wavelink-audio-app-backend-latest.onrender.com/api/v1';
   }
 
   return 'http://localhost:8080/api/v1';

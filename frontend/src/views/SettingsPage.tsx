@@ -53,8 +53,7 @@ import {
   useUnreadNotificationCount,
 } from '@/hooks/useNotifications';
 import { externalNotificationService } from '@/services/externalNotificationService';
-
-const GOOGLE_CLIENT_ID = '1843465297-bbnnggqpe1s5r82gtvi2h0kli7fves7c.apps.googleusercontent.com';
+import { getGoogleClientId } from '@/lib/googleAuth';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -189,10 +188,15 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleGoogleLinkClick = () => {
+    const clientId = getGoogleClientId();
+    if (!clientId) {
+      toast.error('Chưa cấu hình Google Client ID (VITE_GOOGLE_CLIENT_ID).');
+      return;
+    }
     const google = (window as any).google;
     if (google?.accounts?.oauth2) {
       const tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: GOOGLE_CLIENT_ID,
+        client_id: clientId,
         scope: 'email profile openid',
         callback: async (resp: { access_token?: string; error?: string }) => {
           if (resp.access_token) {

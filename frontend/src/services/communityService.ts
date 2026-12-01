@@ -1,4 +1,5 @@
 import { axiosClient, API_BASE } from '@/lib/axiosClient';
+import { buildWebSocketUrl } from '@/lib/runtimeEnv';
 import { CommunityMessage, TopListener, VipRankingMember, WSCommunityMessage, CommunityAdminStats } from '@/types';
 
 const LOCAL_STORAGE_MESSAGES_KEY = 'wavelink_community_messages';
@@ -207,20 +208,6 @@ export const communityService = {
 
     const connect = () => {
       try {
-        let protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        let host = window.location.host;
-
-        // Tự động phân giải host cho WebSocket: hỗ trợ cả Localhost, Docker và Cloud Vercel -> Render
-        if (API_BASE.startsWith('http://') || API_BASE.startsWith('https://')) {
-          try {
-            const parsedApi = new URL(API_BASE);
-            host = parsedApi.host;
-            protocol = parsedApi.protocol === 'https:' ? 'wss:' : 'ws:';
-          } catch {}
-        } else if (API_BASE.includes('8080') || host.includes('5173') || host.includes('3000')) {
-          host = window.location.hostname + ':8080';
-        }
-
         // Only send token if not a guest
         let tokenQuery = '';
         const authUserStr = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_user') : null;
@@ -238,7 +225,7 @@ export const communityService = {
           }
         }
 
-        const wsUrl = `${protocol}//${host}/api/v1/community/ws${tokenQuery}`;
+        const wsUrl = buildWebSocketUrl(API_BASE, '/api/v1/community/ws', tokenQuery);
 
         socket = new WebSocket(wsUrl);
 

@@ -86,3 +86,6 @@ frontend/.next/
 mobile/android/local.properties
 mobile/android/app/build/
 mobile/android/build/
+
+# Local AI agent state
+.agent-state/

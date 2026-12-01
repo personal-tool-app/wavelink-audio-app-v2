@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { toast } from '@/components/ui/Toast';
+import { getGoogleClientId } from '@/lib/googleAuth';
 
 function decodeJwt(token: string) {
   try {
@@ -127,7 +128,11 @@ export const AuthPage: React.FC = () => {
 
   const handleGoogleCustomClick = () => {
     const google = (window as any).google;
-    const clientId = '1843465297-bbnnggqpe1s5r82gtvi2h0kli7fves7c.apps.googleusercontent.com';
+    const clientId = getGoogleClientId();
+    if (!clientId) {
+      toast.error('Chưa cấu hình Google Client ID (VITE_GOOGLE_CLIENT_ID). Vui lòng đăng nhập bằng tài khoản/mật khẩu.');
+      return;
+    }
 
     if (google?.accounts?.oauth2) {
       const tokenClient = google.accounts.oauth2.initTokenClient({

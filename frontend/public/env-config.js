@@ -1,16 +1,13 @@
 // ==============================================================================
-// WaveLink Audio App - Runtime Environment Configuration (Hosting Production)
+// WaveLink Audio App - Runtime Environment Configuration
 // ------------------------------------------------------------------------------
-// File này được tải độc lập tại Runtime trên Web Hosting zHost.
-// Khi Cloudflare Quick Tunnel thay đổi URL trên Home Server, bạn chỉ cần sửa URL
-// ở dòng bên dưới mà KHÔNG CẦN BUILD LẠI TOÀN BỘ MÃ NGUỒN FRONTEND.
+// Để trống VITE_API_BASE_URL khi dùng cấu hình mặc định (Docker Nginx /api/v1 hoặc Localhost).
+// Chỉ điền URL khi cần ghi đè động lúc runtime (ví dụ Static Hosting trỏ về Tunnel/API riêng).
 // ==============================================================================
 window.__ENV__ = {
-  // Đường dẫn Cloudflare Tunnel trỏ về Backend VPS (MySQL Production)
-  VITE_API_BASE_URL: "https://perth-obj-blackberry-favor.trycloudflare.com/api/v1",
-  // Đường dẫn Stream Proxy riêng (để trống nếu dùng cùng origin với VITE_API_BASE_URL)
+  VITE_API_BASE_URL: "",
   STREAM_BASE_URL: "",
-  // Chế độ phát mặc định: "stream" (Direct Audio Stream Proxy + HTML5 <audio>) hoặc "youtube" (IFrame fallback)
   AUDIO_ENGINE: "stream",
+  GOOGLE_CLIENT_ID: "",
   APP_ENV: "production"
 };

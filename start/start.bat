@@ -82,7 +82,7 @@ goto :FALLBACK_DIRECT
 :FALLBACK_DIRECT
 echo [WaveLink] Khoi dong truc tiep bang lenh (Khong build exe)...
 start "WaveLink Backend (8080)" cmd /c "cd /d \"%BASE_DIR%\backend\" && go run ./cmd/api/main.go"
-start "WaveLink Frontend (5173)" cmd /c "cd /d \"%BASE_DIR%\frontend\" && npm run dev"
+start "WaveLink Frontend (5173)" cmd /c "cd /d \"%BASE_DIR%\frontend\" && npm run dev:vite"
 timeout /t 3 >nul
 start http://localhost:5173
 exit /b

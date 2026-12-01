@@ -3,7 +3,11 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const SITE_ORIGIN = 'https://wavelink-audio-app.zhost.education';
+const SITE_ORIGIN = (
+  process.env.VITE_SITE_URL ||
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  'https://wavelink-audio-app.zhost.education'
+).replace(/\/+$/, '');
 const OUTPUT_PATH = resolve(__dirname, '../public/sitemap.xml');
 
 const STATIC_ROUTES = [

@@ -1,18 +1,7 @@
 import { API_BASE } from '@/lib/axiosClient';
+import { getBuildEnvValue, getWindowRuntimeEnv } from '@/lib/runtimeEnv';
 
 export type AudioEngineMode = 'stream' | 'youtube';
-
-interface RuntimeStreamEnv {
-  STREAM_BASE_URL?: string;
-  VITE_STREAM_BASE_URL?: string;
-  AUDIO_ENGINE?: string;
-  VITE_AUDIO_ENGINE?: string;
-}
-
-function getRuntimeEnv(): RuntimeStreamEnv | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return (window as unknown as { __ENV__?: RuntimeStreamEnv }).__ENV__;
-}
 
 /**
  * Determines whether the frontend should use the Direct Audio Stream Proxy (`stream`)
@@ -37,17 +26,16 @@ export function getAudioEngineMode(): AudioEngineMode {
       }
     } catch {}
 
-    const runtimeMode = getRuntimeEnv()?.AUDIO_ENGINE || getRuntimeEnv()?.VITE_AUDIO_ENGINE;
+    const runtime = getWindowRuntimeEnv();
+    const runtimeMode = runtime?.AUDIO_ENGINE || runtime?.VITE_AUDIO_ENGINE;
     if (runtimeMode === 'youtube' || runtimeMode === 'stream') {
       return runtimeMode;
     }
   }
 
-  if (typeof process !== 'undefined' && process.env) {
-    const envMode = process.env.NEXT_PUBLIC_AUDIO_ENGINE || process.env.VITE_AUDIO_ENGINE;
-    if (envMode === 'youtube' || envMode === 'stream') {
-      return envMode;
-    }
+  const envMode = getBuildEnvValue(['NEXT_PUBLIC_AUDIO_ENGINE', 'VITE_AUDIO_ENGINE']);
+  if (envMode === 'youtube' || envMode === 'stream') {
+    return envMode;
   }
 
   return 'stream';
@@ -58,19 +46,15 @@ export function getAudioEngineMode(): AudioEngineMode {
  * Always targets the VPS / stream host directly rather than Next.js `/api/v1` rewrites.
  */
 export function resolveStreamBaseUrl(): string {
-  if (typeof window !== 'undefined') {
-    const rt = getRuntimeEnv();
-    const runtimeUrl = rt?.STREAM_BASE_URL || rt?.VITE_STREAM_BASE_URL;
-    if (runtimeUrl && runtimeUrl.trim().length > 0) {
-      return runtimeUrl.trim().replace(/\/+$/, '');
-    }
+  const runtime = getWindowRuntimeEnv();
+  const runtimeUrl = runtime?.STREAM_BASE_URL || runtime?.VITE_STREAM_BASE_URL;
+  if (runtimeUrl && runtimeUrl.trim().length > 0) {
+    return runtimeUrl.trim().replace(/\/+$/, '');
   }
 
-  if (typeof process !== 'undefined' && process.env) {
-    const envUrl = process.env.NEXT_PUBLIC_STREAM_BASE_URL || process.env.VITE_STREAM_BASE_URL;
-    if (envUrl && envUrl.trim().length > 0) {
-      return envUrl.trim().replace(/\/+$/, '');
-    }
+  const envUrl = getBuildEnvValue(['NEXT_PUBLIC_STREAM_BASE_URL', 'VITE_STREAM_BASE_URL']);
+  if (envUrl) {
+    return envUrl.replace(/\/+$/, '');
   }
 
   // Derive origin from API_BASE (e.g. https://api.domain.com/api/v1 -> https://api.domain.com)

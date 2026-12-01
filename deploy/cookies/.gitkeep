@@ -1,0 +1,2 @@
+# Thư mục đặt file cookies.txt cho yt-dlp (tùy chọn khi IP VPS bị YouTube chặn bot).
+# Đặt file tại deploy/cookies/cookies.txt và set YTDLP_COOKIES_FILE=/app/cookies/cookies.txt trong env.vps.

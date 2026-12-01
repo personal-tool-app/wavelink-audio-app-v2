@@ -5,7 +5,7 @@ WaveLink - Mission Control Dashboard & Process Manager
 Thư mục: start/
 - Port Dashboard: 9999 (UI: start/dashboard.html)
 - Port Backend: 8080 (go run ./cmd/api/main.go)
-- Port Frontend: 5173 (npm run dev)
+- Port Frontend: 5173 (npm run dev:vite)
 """
 
 import os
@@ -180,7 +180,7 @@ class ProcessController:
                 add_log("sys", f"[LỖI] npm install thất bại: {e}")
                 return False
 
-        cmd_args = [npm_cmd, "run", "dev"]
+        cmd_args = [npm_cmd, "run", "dev:vite"]
         add_log("sys", f"Đang khởi động Frontend Vite qua lệnh: {' '.join(cmd_args)} (Port: {FE_PORT})...")
 
         startupinfo = None
@@ -321,7 +321,7 @@ class ProcessController:
             "fe": {
                 "running": fe_online,
                 "port": FE_PORT,
-                "cmd": "npm run dev",
+                "cmd": "npm run dev:vite",
                 "pid": self.fe_proc.pid if (self.fe_proc and self.fe_proc.poll() is None) else None,
                 "url": f"http://localhost:{FE_PORT}"
             },
