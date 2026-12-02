@@ -1,12 +1,14 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AudioEngineHost } from '@/components/layout/AudioEngineHost';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
 import {
   getStreamQuality,
+  isVideoStreamFailed,
+  markVideoStreamFailed,
   setStreamQuality,
   STREAM_QUALITY_STORAGE_KEY,
 } from '@/lib/streamConfig';
@@ -15,6 +17,7 @@ import { usePlayerStore } from '@/stores/playerStore';
 import { useAuthStore } from '@/stores/authStore';
 import { audioService } from '@/services/audioService';
 import { SettingsPage } from '@/views/SettingsPage';
+import { PlayerPage } from '@/views/PlayerPage';
 import { AudioItem } from '@/types';
 
 const sampleTrack: AudioItem = {
@@ -193,5 +196,94 @@ describe('Data Saver & Bandwidth Optimization', () => {
 
     fireEvent.click(saverBtn);
     expect(getStreamQuality()).toBe('saver');
+  });
+
+  it('recovers out of YouTube fallback into Direct Stream when clicking Data Saver in SettingsPage', async () => {
+    const audioEl = document.createElement('audio');
+    audioEl.load = vi.fn();
+    audioEl.play = vi.fn().mockResolvedValue(undefined);
+    audioEl.pause = vi.fn();
+
+    const tokenSpy = vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+      streamToken: 'tok_recover_saver',
+      videoId: 'saverVid801',
+      streamPath: '/stream/saverVid801?st=tok_recover_saver',
+      streamUrl: 'https://stream.example.com/stream/saverVid801?st=tok_recover_saver',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      quality: 'saver',
+    });
+
+    markVideoStreamFailed('saverVid801');
+    usePlayerStore.getState().setAudioElement(audioEl);
+    usePlayerStore.setState({
+      currentAudio: sampleTrack,
+      currentEpisode: sampleTrack.episodes![0],
+      activeEngine: 'youtube',
+      isPlaying: true,
+      isExplicitlyPaused: false,
+      playbackStatus: 'playing',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('stream-quality-saver-btn'));
+
+    expect(isVideoStreamFailed('saverVid801')).toBe(false);
+    expect(usePlayerStore.getState().activeEngine).toBe('stream');
+    expect(tokenSpy).toHaveBeenCalledWith(801, 8011, 1, 'saver', false);
+  });
+
+  it('shows active engine/quality badge on PlayerPage and allows recovering from YouTube fallback', () => {
+    const audioEl = document.createElement('audio');
+    audioEl.load = vi.fn();
+    audioEl.play = vi.fn().mockResolvedValue(undefined);
+    audioEl.pause = vi.fn();
+    vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+      streamToken: 'tok_player_badge',
+      videoId: 'saverVid801',
+      streamPath: '/stream/saverVid801?st=tok_player_badge',
+      streamUrl: 'https://stream.example.com/stream/saverVid801?st=tok_player_badge',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      quality: 'saver',
+    });
+
+    usePlayerStore.getState().setAudioElement(audioEl);
+    usePlayerStore.setState({
+      currentAudio: sampleTrack,
+      currentEpisode: sampleTrack.episodes![0],
+      activeEngine: 'stream',
+      isPlaying: true,
+      isExplicitlyPaused: false,
+      playbackStatus: 'playing',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/801']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage initialAudio={sampleTrack} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByTestId('player-engine-status-badge')).toHaveTextContent(/Direct Audio · Tiết kiệm 4G/i);
+
+    act(() => {
+      usePlayerStore.setState({ activeEngine: 'youtube' });
+    });
+    expect(screen.getByTestId('player-engine-status-badge')).toHaveTextContent(/Dự phòng YouTube/i);
+
+    const recoverBtn = screen.getByTestId('player-recover-stream-btn');
+    fireEvent.click(recoverBtn);
+    expect(usePlayerStore.getState().activeEngine).toBe('stream');
   });
 });

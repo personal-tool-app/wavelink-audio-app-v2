@@ -37,10 +37,21 @@ const (
 	StreamQualitySaver    = "saver"
 	StreamQualityStandard = "standard"
 
-	defaultStandardAudioFormat = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"
-	defaultSaverAudioFormat    = "bestaudio[ext=m4a][abr<=80]/bestaudio[acodec^=mp4a][abr<=80]/bestaudio[abr<=80]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"
-	defaultSaverM4AFormat      = "bestaudio[ext=m4a][abr<=80]/bestaudio[acodec^=mp4a][abr<=80]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"
+	defaultStandardAudioFormat = config.DefaultStandardAudioFormat
+	defaultSaverAudioFormat    = config.DefaultSaverAudioFormat
+	defaultSaverM4AFormat      = config.DefaultSaverM4AFormat
 )
+
+// IsHLSManifestStream reports whether a resolved URL or yt-dlp protocol is an HLS (.m3u8) playlist,
+// which cannot be proxied as a single byte-range audio file for HTML5 <audio>.
+func IsHLSManifestStream(rawURL, protocol string) bool {
+	lowerProto := strings.ToLower(strings.TrimSpace(protocol))
+	if strings.Contains(lowerProto, "m3u8") {
+		return true
+	}
+	lowerURL := strings.ToLower(strings.TrimSpace(rawURL))
+	return strings.Contains(lowerURL, ".m3u8") || strings.Contains(lowerURL, "manifest.googlevideo.com")
+}
 
 // StreamExtractOptions controls bitrate/format preferences when resolving an upstream audio URL.
 type StreamExtractOptions struct {
@@ -164,6 +175,7 @@ func computeEffectiveExpiry(rawURL string, ttl time.Duration) time.Time {
 type YtDlpExtractor struct {
 	Path           string
 	CookiesFile    string
+	JSRuntimes     string
 	Format         string
 	SaverFormat    string
 	SaverM4AFormat string
@@ -228,9 +240,23 @@ func (e *YtDlpExtractor) IsAvailable() bool {
 	return err == nil
 }
 
+func (e *YtDlpExtractor) effectiveJSRuntimes() string {
+	if custom := strings.TrimSpace(e.JSRuntimes); custom != "" {
+		return custom
+	}
+	if _, err := exec.LookPath("deno"); err == nil {
+		return ""
+	}
+	if _, err := exec.LookPath("node"); err == nil {
+		return "node"
+	}
+	return ""
+}
+
 type ytDlpJSON struct {
 	URL            string  `json:"url"`
 	Ext            string  `json:"ext"`
+	Protocol       string  `json:"protocol"`
 	Filesize       int64   `json:"filesize"`
 	FilesizeApprox int64   `json:"filesize_approx"`
 	Duration       float64 `json:"duration"`
@@ -269,6 +295,9 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 		"-j",
 		"-f", formatExpr,
 	}
+	if jsRuntime := e.effectiveJSRuntimes(); jsRuntime != "" {
+		args = append(args, "--js-runtimes", jsRuntime)
+	}
 	if e.CookiesFile != "" {
 		if _, err := os.Stat(e.CookiesFile); err == nil {
 			args = append(args, "--cookies", e.CookiesFile)
@@ -295,6 +324,9 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 	}
 	if strings.TrimSpace(parsed.URL) == "" {
 		return nil, errors.New("yt-dlp returned empty stream URL")
+	}
+	if IsHLSManifestStream(parsed.URL, parsed.Protocol) {
+		return nil, fmt.Errorf("yt-dlp returned incompatible HLS manifest stream (%s)", parsed.Protocol)
 	}
 
 	contentLen := parsed.Filesize
@@ -379,7 +411,7 @@ func SelectInnertubeAudioFormat(
 	var lowestAny *AudioStreamInfo
 
 	for _, f := range formats {
-		if strings.TrimSpace(f.URL) == "" || !strings.HasPrefix(strings.ToLower(f.MimeType), "audio/") {
+		if strings.TrimSpace(f.URL) == "" || !strings.HasPrefix(strings.ToLower(f.MimeType), "audio/") || IsHLSManifestStream(f.URL, "") {
 			continue
 		}
 		clen, _ := strconv.ParseInt(f.ContentLength, 10, 64)

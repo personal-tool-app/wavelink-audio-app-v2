@@ -36,6 +36,7 @@ import {
   Link2,
   Copy,
   ClipboardPaste,
+  Signal,
 } from 'lucide-react';
 import { useAudio, useToggleFavorite } from '@/hooks/useAudio';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -71,6 +72,7 @@ import { resumeAudioContextOnGesture } from '@/lib/backgroundAudioKeeper';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 import { buildAudioSlug, buildPlayerPath, extractAudioIdFromSlug } from '@/lib/slug';
 import { syncDocumentCanonicalUrl } from '@/lib/siteConfig';
+import { getAudioEngineMode, getStreamQuality } from '@/lib/streamConfig';
 import { AudioItem, Episode } from '@/types';
 
 export interface PlayerPageProps {
@@ -383,6 +385,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     bufferingStartedAt,
     duration,
     playbackRate,
+    activeEngine,
     sleepTimerMode,
     sleepTimerMinutes,
     sleepTimerEndTimestamp,
@@ -413,6 +416,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       bufferingStartedAt: s.bufferingStartedAt,
       duration: s.duration,
       playbackRate: s.playbackRate,
+      activeEngine: s.activeEngine,
       sleepTimerMode: s.sleepTimerMode,
       sleepTimerMinutes: s.sleepTimerMinutes,
       sleepTimerEndTimestamp: s.sleepTimerEndTimestamp,
@@ -1525,6 +1529,43 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 </button>
               </div>
             ) : null}
+
+            {getAudioEngineMode() === 'stream' && (
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-black/10 dark:border-white/10 text-[11px]">
+                {isTargetAudioPlaying && activeEngine === 'youtube' ? (
+                  <>
+                    <span
+                      data-testid="player-engine-status-badge"
+                      className="inline-flex items-center gap-1.5 font-extrabold text-[#D97706] dark:text-[#FBBF24]"
+                    >
+                      <Youtube className="w-3.5 h-3.5 shrink-0" strokeWidth={2.4} />
+                      <span>Dự phòng YouTube (tốn 4G hơn)</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="player-recover-stream-btn"
+                      onClick={() => retryPlayback()}
+                      className="btn-comic btn-comic-yellow text-[10px] py-0.5 px-2 font-black shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" strokeWidth={2.5} />
+                      <span>Chuyển lại Audio</span>
+                    </button>
+                  </>
+                ) : (
+                  <span
+                    data-testid="player-engine-status-badge"
+                    className="inline-flex items-center gap-1.5 font-bold text-[var(--ink-secondary)]"
+                  >
+                    <Signal className="w-3.5 h-3.5 text-[#2A9D8F] shrink-0" strokeWidth={2.5} />
+                    <span>
+                      {getStreamQuality() === 'saver'
+                        ? 'Direct Audio · Tiết kiệm 4G (~21 MB/h)'
+                        : 'Direct Audio · Tiêu chuẩn (~56 MB/h)'}
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 3A. Mốc nghe gần nhất (UI Card độc lập) */}

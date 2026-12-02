@@ -36,7 +36,12 @@ import {
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
-import { getStreamQuality, setStreamQuality } from '@/lib/streamConfig';
+import {
+  clearVideoStreamFailed,
+  getAudioEngineMode,
+  getStreamQuality,
+  setStreamQuality,
+} from '@/lib/streamConfig';
 import type { StreamQuality } from '@/types';
 import { useShallow } from 'zustand/react/shallow';
 import { useMyMembership } from '@/hooks/useMembership';
@@ -103,14 +108,23 @@ export const SettingsPage: React.FC = () => {
     const saved = setStreamQuality(nextQuality);
     setStreamQualityState(saved);
     const pState = usePlayerStore.getState();
-    if (
-      pState.activeEngine === 'stream' &&
-      pState.currentAudio &&
-      htmlAudioEngine.getLoadedVideoId() === pState.currentAudio.youtubeVideoId
-    ) {
-      if (pState.isPlaying && !pState.isExplicitlyPaused) {
+    const canUseDirectStream =
+      getAudioEngineMode() === 'stream' &&
+      Boolean(pState.currentAudio) &&
+      pState.currentAudio?.streamStatus !== 'FAILED';
+    const loadedSameVideo =
+      Boolean(pState.currentAudio) &&
+      htmlAudioEngine.getLoadedVideoId() === pState.currentAudio?.youtubeVideoId;
+    const isPlayingTarget = pState.isPlaying && !pState.isExplicitlyPaused;
+
+    if (canUseDirectStream && pState.currentAudio) {
+      clearVideoStreamFailed(pState.currentAudio.youtubeVideoId);
+      if (
+        isPlayingTarget &&
+        (pState.activeEngine === 'youtube' || (pState.activeEngine === 'stream' && loadedSameVideo))
+      ) {
         pState.retryPlayback();
-      } else {
+      } else if (pState.activeEngine === 'stream' && loadedSameVideo) {
         htmlAudioEngine.stop();
       }
     }

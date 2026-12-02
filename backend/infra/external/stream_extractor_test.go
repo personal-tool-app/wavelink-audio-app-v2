@@ -134,4 +134,57 @@ func TestMultiExtractor_ForwardsOptionsAndConfigDefaults(t *testing.T) {
 	if cfg.StreamDefaultQuality != external.StreamQualitySaver {
 		t.Fatalf("expected default StreamDefaultQuality=saver, got %s", cfg.StreamDefaultQuality)
 	}
+	for _, f := range []string{cfg.StreamAudioFormat, cfg.StreamSaverAudioFormat, cfg.StreamSaverM4AFormat} {
+		if !containsSubstring(f, "protocol!*=m3u8") {
+			t.Fatalf("expected format selector %q to reject m3u8 playlists", f)
+		}
+	}
+}
+
+func containsSubstring(haystack, needle string) bool {
+	return len(needle) == 0 || (len(haystack) >= len(needle) && func() bool {
+		for i := 0; i <= len(haystack)-len(needle); i++ {
+			if haystack[i:i+len(needle)] == needle {
+				return true
+			}
+		}
+		return false
+	}())
+}
+
+func TestIsHLSManifestStreamAndInnertubeSkipsHLS(t *testing.T) {
+	if !external.IsHLSManifestStream("https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8", "https") {
+		t.Fatalf("expected manifest.googlevideo.com/.m3u8 URL to be detected as HLS")
+	}
+	if !external.IsHLSManifestStream("https://rr1.googlevideo.com/videoplayback?itag=233", "m3u8_native") {
+		t.Fatalf("expected m3u8_native protocol to be detected as HLS")
+	}
+	if external.IsHLSManifestStream("https://rr1.googlevideo.com/videoplayback?itag=139&clen=1234", "https") {
+		t.Fatalf("did not expect standard HTTPS DASH audio stream to be flagged as HLS")
+	}
+
+	// Innertube fallback should ignore an HLS URL even if labeled audio/mp4 and low bitrate
+	formats := []external.InnertubeAdaptiveFormat{
+		{
+			Itag:          233,
+			URL:           "https://manifest.googlevideo.com/api/manifest/hls_playlist/file/index.m3u8",
+			MimeType:      `audio/mp4; codecs="mp4a.40.2"`,
+			Bitrate:       48000,
+			ContentLength: "0",
+		},
+		{
+			Itag:          139,
+			URL:           "https://cdn.example/139.m4a",
+			MimeType:      `audio/mp4; codecs="mp4a.40.5"`,
+			Bitrate:       49000,
+			ContentLength: "22000000",
+		},
+	}
+	selected := external.SelectInnertubeAudioFormat(formats, "vidHLS1", "IOS", time.Hour, external.StreamExtractOptions{
+		Quality:    external.StreamQualitySaver,
+		RequireM4A: true,
+	})
+	if selected == nil || selected.Itag != 139 {
+		t.Fatalf("expected HLS itag 233 to be skipped in favor of direct HTTPS itag 139, got %+v", selected)
+	}
 }

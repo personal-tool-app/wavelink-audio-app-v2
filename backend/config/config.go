@@ -11,6 +11,10 @@ import (
 const (
 	DefaultJWTSecret = "audio-library-super-secret-jwt-key-2026"
 	DefaultMySQLDSN  = "root:310306@tcp(127.0.0.1:3306)/audio_app?charset=utf8mb4&parseTime=True&loc=Local"
+
+	DefaultStandardAudioFormat = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
+	DefaultSaverAudioFormat    = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=58]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
+	DefaultSaverM4AFormat      = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
 )
 
 type Config struct {
@@ -177,9 +181,9 @@ func Load() *Config {
 		StreamChunkSizeBytes:       getEnvInt64("STREAM_CHUNK_SIZE_BYTES", 1*1024*1024),
 		YtDlpPath:                  getEnv("YTDLP_PATH", "yt-dlp"),
 		YtDlpCookiesFile:           getEnv("YTDLP_COOKIES_FILE", ""),
-		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
-		StreamSaverAudioFormat:     getEnv("STREAM_SAVER_AUDIO_FORMAT", "bestaudio[ext=m4a][abr<=80]/bestaudio[acodec^=mp4a][abr<=80]/bestaudio[abr<=80]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
-		StreamSaverM4AFormat:       getEnv("STREAM_SAVER_M4A_FORMAT", "bestaudio[ext=m4a][abr<=80]/bestaudio[acodec^=mp4a][abr<=80]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
+		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", DefaultStandardAudioFormat),
+		StreamSaverAudioFormat:     getEnv("STREAM_SAVER_AUDIO_FORMAT", DefaultSaverAudioFormat),
+		StreamSaverM4AFormat:       getEnv("STREAM_SAVER_M4A_FORMAT", DefaultSaverM4AFormat),
 		StreamDefaultQuality:       normalizeQualityEnv(getEnv("STREAM_DEFAULT_QUALITY", "saver")),
 		StreamBaseURL:              strings.TrimRight(getEnv("STREAM_BASE_URL", ""), "/"),
 		TrustedProxies:             getEnv("TRUSTED_PROXIES", ""),

@@ -351,3 +351,96 @@ func TestQualityAwareTokensAndCacheVariants(t *testing.T) {
 		t.Fatalf("expected empty cache after Invalidate, got %d", cache.Len())
 	}
 }
+
+func TestStreamHandlerETagIfNoneMatchAndIfRange(t *testing.T) {
+	payload := bytes.Repeat([]byte("0123456789ABCDEF"), 64) // 1024 bytes
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		if end >= len(payload) {
+			end = len(payload) - 1
+		}
+		slice := payload[start : end+1]
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(slice)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(slice)
+	}))
+	defer upstream.Close()
+
+	ext := &stubOptionExtractor{
+		fn: func(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, error) {
+			return &external.AudioStreamInfo{
+				VideoID:       videoID,
+				URL:           upstream.URL,
+				MIME:          "audio/mp4",
+				ContentLength: int64(len(payload)),
+				Itag:          139,
+				ExpiresAt:     time.Now().UTC().Add(time.Hour),
+			}, nil
+		},
+	}
+
+	tokens := stream.NewTokenManager("etag-secret-123")
+	cache := stream.NewURLCache(ext, time.Hour, 50)
+	limiter := stream.NewConcurrencyLimiter(4)
+	h := stream.NewHandler(tokens, cache, limiter, "*", 256) // 256-byte chunk cap
+
+	tok, _, err := tokens.GenerateWithOptions("vidEtag1", 5, 1, "", time.Hour, external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	})
+	if err != nil {
+		t.Fatalf("token gen failed: %v", err)
+	}
+
+	// 1. Initial Range request returns 206 + strong ETag
+	req1 := httptest.NewRequest(http.MethodGet, "/stream/vidEtag1?st="+tok, nil)
+	req1.Header.Set("Range", "bytes=256-511")
+	w1 := httptest.NewRecorder()
+	h.ServeHTTP(w1, req1)
+
+	if w1.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206, got %d", w1.Code)
+	}
+	etag := w1.Header().Get("ETag")
+	if etag == "" || !strings.HasPrefix(etag, `"wl-vidEtag1-saver-139-1024"`) {
+		t.Fatalf("unexpected ETag header: %q", etag)
+	}
+	if cr := w1.Header().Get("Content-Range"); cr != "bytes 256-511/1024" {
+		t.Fatalf("unexpected Content-Range: %q", cr)
+	}
+
+	// 2. If-Range matching ETag serves requested byte range 256-511
+	req2 := httptest.NewRequest(http.MethodGet, "/stream/vidEtag1?st="+tok, nil)
+	req2.Header.Set("Range", "bytes=256-511")
+	req2.Header.Set("If-Range", etag)
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, req2)
+	if cr := w2.Header().Get("Content-Range"); cr != "bytes 256-511/1024" {
+		t.Fatalf("expected matching If-Range to serve bytes 256-511, got %q", cr)
+	}
+
+	// 3. Stale If-Range resets safely to byte 0 capped to maxChunkBytes (0-255)
+	req3 := httptest.NewRequest(http.MethodGet, "/stream/vidEtag1?st="+tok, nil)
+	req3.Header.Set("Range", "bytes=256-511")
+	req3.Header.Set("If-Range", `"wl-vidEtag1-standard-140-9999"`)
+	w3 := httptest.NewRecorder()
+	h.ServeHTTP(w3, req3)
+	if cr := w3.Header().Get("Content-Range"); cr != "bytes 0-255/1024" {
+		t.Fatalf("expected mismatched If-Range to restart capped from byte 0, got %q", cr)
+	}
+
+	// 4. Unconditional GET with matching If-None-Match returns 304 Not Modified
+	req4 := httptest.NewRequest(http.MethodGet, "/stream/vidEtag1?st="+tok, nil)
+	req4.Header.Set("If-None-Match", etag)
+	w4 := httptest.NewRecorder()
+	h.ServeHTTP(w4, req4)
+	if w4.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", w4.Code)
+	}
+}

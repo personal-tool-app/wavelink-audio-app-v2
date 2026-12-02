@@ -40,11 +40,12 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
 # STAGE 2: Minimal Distroless / Alpine Runner
 FROM alpine:3.20 AS runner
 
-# Chứng chỉ SSL gốc + python3 + yt-dlp (từ PyPI, tránh lỗi GitHub HTTP 618 trên runner) cho Direct Audio Stream Proxy
-RUN apk add --no-cache ca-certificates tzdata curl python3 py3-pip && \
+# Chứng chỉ SSL gốc + python3 + nodejs (JS runtime cho yt-dlp EJS) + yt-dlp cho Direct Audio Stream Proxy
+RUN apk add --no-cache ca-certificates tzdata curl python3 py3-pip nodejs && \
     update-ca-certificates && \
     pip3 install --no-cache-dir --break-system-packages yt-dlp && \
     apk del --no-cache py3-pip && \
+    node --version && \
     yt-dlp --version
 
 # Tạo user không có đặc quyền root để bảo mật tối đa

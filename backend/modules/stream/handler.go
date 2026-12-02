@@ -106,8 +106,8 @@ func (h *Handler) writeCORSHeaders(w http.ResponseWriter, r *http.Request) {
 		hd.Set("Vary", "Origin")
 	}
 	hd.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	hd.Set("Access-Control-Allow-Headers", "Range, Content-Type, Authorization, Origin, Accept")
-	hd.Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Type")
+	hd.Set("Access-Control-Allow-Headers", "Range, If-Range, If-None-Match, Content-Type, Authorization, Origin, Accept")
+	hd.Set("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length, Content-Type, ETag")
 	hd.Set("Access-Control-Max-Age", "86400")
 }
 
@@ -166,8 +166,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.stats.CacheMisses.Add(1)
 	}
 
+	etag := buildStreamETag(videoID, extractOpts, info)
 	rawRange := r.Header.Get("Range")
-	rangeSpec, err := ParseAndCapRange(rawRange, info.ContentLength, h.maxChunkBytes)
+
+	if rawRange == "" && etagMatches(r.Header.Get("If-None-Match"), etag, true) {
+		hd := w.Header()
+		hd.Set("ETag", etag)
+		hd.Set("Cache-Control", "private, max-age=3600")
+		hd.Set("Accept-Ranges", "bytes")
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	effectiveRange := resolveRangeHeader(r, etag)
+
+	rangeSpec, err := ParseAndCapRange(effectiveRange, info.ContentLength, h.maxChunkBytes)
 	if err != nil {
 		if errors.Is(err, ErrRangeNotSatisfiable) {
 			if info.ContentLength > 0 {
@@ -193,7 +205,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "stream URL expired and refresh failed", http.StatusBadGateway)
 			return
 		}
-		rangeSpec, err = ParseAndCapRange(rawRange, info.ContentLength, h.maxChunkBytes)
+		etag = buildStreamETag(videoID, extractOpts, info)
+		effectiveRange = resolveRangeHeader(r, etag)
+		rangeSpec, err = ParseAndCapRange(effectiveRange, info.ContentLength, h.maxChunkBytes)
 		if err != nil {
 			http.Error(w, "invalid range after refresh", http.StatusBadRequest)
 			return
@@ -224,6 +238,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hd.Set("Content-Type", mime)
 	hd.Set("Accept-Ranges", "bytes")
 	hd.Set("Cache-Control", "private, max-age=3600")
+	hd.Set("ETag", etag)
 	hd.Set("X-Content-Type-Options", "nosniff")
 
 	if cl := resp.Header.Get("Content-Length"); cl != "" {
@@ -265,4 +280,51 @@ func (h *Handler) doUpstream(ctx context.Context, method, upstreamURL, rangeHead
 		req.Header.Set("Range", rangeHeader)
 	}
 	return h.upstreamClient.Do(req)
+}
+
+func resolveRangeHeader(r *http.Request, etag string) string {
+	rawRange := r.Header.Get("Range")
+	if rawRange != "" {
+		if ifRange := strings.TrimSpace(r.Header.Get("If-Range")); ifRange != "" && !etagMatches(ifRange, etag, false) {
+			// Validator mismatch (e.g. different itag/bitrate): restart safely from byte 0 (capped to maxChunkBytes).
+			return ""
+		}
+	}
+	return rawRange
+}
+
+func buildStreamETag(videoID string, opts external.StreamExtractOptions, info *external.AudioStreamInfo) string {
+	var itag int
+	var contentLen int64
+	if info != nil {
+		itag = info.Itag
+		contentLen = info.ContentLength
+	}
+	return fmt.Sprintf(`"wl-%s-%s-%d-%d"`, videoID, opts.CacheVariantKey(), itag, contentLen)
+}
+
+func etagMatches(rawHeader, etag string, allowWeak bool) bool {
+	trimmed := strings.TrimSpace(rawHeader)
+	if trimmed == "" || etag == "" {
+		return false
+	}
+	if allowWeak && trimmed == "*" {
+		return true
+	}
+	for _, part := range strings.Split(trimmed, ",") {
+		cand := strings.TrimSpace(part)
+		if cand == "" {
+			continue
+		}
+		if strings.HasPrefix(cand, "W/") {
+			if !allowWeak {
+				continue
+			}
+			cand = strings.TrimSpace(cand[2:])
+		}
+		if cand == etag {
+			return true
+		}
+	}
+	return false
 }
