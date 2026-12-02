@@ -625,7 +625,7 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     expect(hydrated.isPlaying).toBe(false);
     expect(hydrated.isExplicitlyPaused).toBe(true);
     expect(hydrated.playbackStatus).toBe('paused');
-    expect(loadSpy).toHaveBeenCalledWith(expect.objectContaining({ autoplay: false }));
+    expect(loadSpy).not.toHaveBeenCalled();
 
     // 4. Web Workers revoke Blob URLs immediately & backgroundAudioKeeper creates no hidden <audio>
     const origCreateUrl = URL.createObjectURL;
@@ -715,6 +715,7 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     });
 
     const track55 = makeAudio(55, 'Truyện Giữ Vị Trí');
+    vi.spyOn(api.progress, 'updateProgress').mockResolvedValue(undefined);
     usePlayerStore.setState({ activeEngine: 'stream' });
     usePlayerStore.getState().setAudioElement(audioEl);
     usePlayerStore.getState().play(track55, track55.episodes![0], 1420);
@@ -836,6 +837,7 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     expect(usePlayerStore.getState().currentTime).toBe(180);
 
     // TC30: Offline queue không cho phép payload 0s ghi đè item > 15s và giữ lại item chưa sync được khi lỗi giữa chừng
+    localStorage.removeItem('offline_progress_queue');
     progressService.enqueueOfflineProgress({
       audioId: 88,
       episodeId: 881,

@@ -23,13 +23,14 @@ import (
 )
 
 type Handler struct {
-	db                *gorm.DB
-	streamTokens      *stream.TokenManager
-	streamCache       *stream.URLCache
-	streamExtractor   external.StreamExtractor
-	streamBaseURL     string
-	streamTokenTTL    time.Duration
-	onTaxonomyChanged func()
+	db                   *gorm.DB
+	streamTokens         *stream.TokenManager
+	streamCache          *stream.URLCache
+	streamExtractor      external.StreamExtractor
+	streamBaseURL        string
+	streamTokenTTL       time.Duration
+	defaultStreamQuality string
+	onTaxonomyChanged    func()
 }
 
 func NewHandler(db *gorm.DB) *Handler {
@@ -67,6 +68,14 @@ func (h *Handler) ConfigureStream(
 		ttl = 6 * time.Hour
 	}
 	h.streamTokenTTL = ttl
+	if h.defaultStreamQuality == "" {
+		h.defaultStreamQuality = external.StreamQualitySaver
+	}
+}
+
+// SetDefaultStreamQuality configures the default stream quality tier ("saver" or "standard").
+func (h *Handler) SetDefaultStreamQuality(quality string) {
+	h.defaultStreamQuality = external.NormalizeStreamQuality(quality)
 }
 
 type ImportYouTubeRequest struct {
@@ -1445,8 +1454,10 @@ func (h *Handler) PreviewYouTube(c *gin.Context) {
 }
 
 type streamTokenRequest struct {
-	EpisodeID     uint `json:"episodeId"`
-	EpisodeNumber int  `json:"episodeNumber"`
+	EpisodeID     uint   `json:"episodeId"`
+	EpisodeNumber int    `json:"episodeNumber"`
+	Quality       string `json:"quality"`
+	PreferM4A     bool   `json:"preferM4a"`
 }
 
 // CreateStreamToken verifies episode access via policy_engine, warms the stream URL cache,
@@ -1484,6 +1495,14 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 			if parsed, err := strconv.Atoi(epNumStr); err == nil {
 				req.EpisodeNumber = parsed
 			}
+		}
+	}
+	if strings.TrimSpace(req.Quality) == "" {
+		req.Quality = c.Query("quality")
+	}
+	if !req.PreferM4A {
+		if m4aStr := strings.TrimSpace(c.Query("preferM4a")); m4aStr == "1" || strings.EqualFold(m4aStr, "true") {
+			req.PreferM4A = true
 		}
 	}
 
@@ -1541,14 +1560,23 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 		ttl = 6 * time.Hour
 	}
 
-	token, expiresAt, err := h.streamTokens.Generate(audio.YoutubeVideoID, audio.ID, userID, guestKey, ttl)
+	rawQuality := strings.TrimSpace(req.Quality)
+	if rawQuality == "" {
+		rawQuality = h.defaultStreamQuality
+	}
+	extractOpts := external.StreamExtractOptions{
+		Quality:    external.NormalizeStreamQuality(rawQuality),
+		RequireM4A: req.PreferM4A,
+	}
+
+	token, expiresAt, err := h.streamTokens.GenerateWithOptions(audio.YoutubeVideoID, audio.ID, userID, guestKey, ttl, extractOpts)
 	if err != nil {
 		response.Internal(c, "Không thể tạo stream token")
 		return
 	}
 
 	if h.streamCache != nil {
-		h.streamCache.Warm(audio.YoutubeVideoID)
+		h.streamCache.WarmWithOptions(audio.YoutubeVideoID, extractOpts)
 	}
 
 	streamPath := fmt.Sprintf("/stream/%s?st=%s", audio.YoutubeVideoID, token)
@@ -1565,6 +1593,7 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 		"expiresAt":    expiresAt.UTC().Format(time.RFC3339),
 		"streamStatus": audio.StreamStatus,
 		"audioMime":    audio.AudioMime,
+		"quality":      extractOpts.Quality,
 	}, nil)
 }
 

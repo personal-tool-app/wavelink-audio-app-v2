@@ -1,5 +1,5 @@
-import type { StreamTokenResponse } from '@/types';
-import { buildStreamUrl, markVideoStreamFailed } from '@/lib/streamConfig';
+import type { StreamQuality, StreamTokenResponse } from '@/types';
+import { buildStreamUrl, getStreamQuality, isIOSDevice, markVideoStreamFailed } from '@/lib/streamConfig';
 import {
   clearCachedStreamUrl,
   readCachedStreamUrl,
@@ -15,7 +15,9 @@ import {
 export type StreamTokenFetcher = (
   audioId: number | string,
   episodeId?: number,
-  episodeNumber?: number
+  episodeNumber?: number,
+  quality?: StreamQuality,
+  preferM4a?: boolean
 ) => Promise<StreamTokenResponse>;
 
 const MAX_STREAM_RETRIES = 3;
@@ -266,12 +268,14 @@ export class HtmlAudioEngine implements AudioEngine {
 
     const onLoadedMetadata = () => {
       if (!this.metadataApplied) {
-        if (this.initialSeekTarget !== null) {
-          this.enforceInitialSeek(el);
-        } else {
-          try {
-            el.currentTime = this.pendingStartSeconds;
-          } catch {}
+        if (this.pendingAutoplay || this.shouldBePlaying || this.silentPreload) {
+          if (this.initialSeekTarget !== null) {
+            this.enforceInitialSeek(el);
+          } else {
+            try {
+              el.currentTime = this.pendingStartSeconds;
+            } catch {}
+          }
         }
         applyPreservesPitch(el);
         try {
@@ -353,7 +357,7 @@ export class HtmlAudioEngine implements AudioEngine {
       if (this.silentPreload || this.stopped) return;
       this.emit('state', 'buffering');
       if (this.shouldBePlaying) {
-        this.armWatchdogTimer(18000);
+        this.armWatchdogTimer(30000);
       }
     };
 
@@ -361,7 +365,7 @@ export class HtmlAudioEngine implements AudioEngine {
       if (this.silentPreload || this.stopped) return;
       if (this.shouldBePlaying) {
         this.emit('state', 'buffering');
-        this.armWatchdogTimer(18000);
+        this.armWatchdogTimer(30000);
       }
     };
 
@@ -557,6 +561,8 @@ export class HtmlAudioEngine implements AudioEngine {
 
     try {
       let streamUrl: string | null = null;
+      const requestedQuality = getStreamQuality();
+      const preferM4a = isIOSDevice();
       const cachedEntry = !options.forceReload ? readCachedStreamUrl(options.videoId) : null;
       if (cachedEntry?.streamUrl) {
         streamUrl = cachedEntry.streamUrl;
@@ -569,7 +575,9 @@ export class HtmlAudioEngine implements AudioEngine {
         const tokenRes = await this.tokenFetcher(
           options.audioId,
           options.episodeId,
-          options.episodeNumber
+          options.episodeNumber,
+          requestedQuality,
+          preferM4a
         );
         if (seq !== this.loadSeq || this.stopped) return;
 
@@ -580,7 +588,8 @@ export class HtmlAudioEngine implements AudioEngine {
         saveCachedStreamUrl(
           options.videoId,
           streamUrl,
-          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined
+          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
+          tokenRes.quality || requestedQuality
         );
       }
       applyPreservesPitch(el);
@@ -592,9 +601,11 @@ export class HtmlAudioEngine implements AudioEngine {
       el.load();
 
       if (el.readyState >= 1) {
-        try {
-          el.currentTime = this.pendingStartSeconds;
-        } catch {}
+        if (this.pendingAutoplay || this.shouldBePlaying || this.silentPreload) {
+          try {
+            el.currentTime = this.pendingStartSeconds;
+          } catch {}
+        }
         this.metadataApplied = true;
         this.loadingNewStream = false;
         this.loadedVideoId = this.currentVideoId;
@@ -608,7 +619,7 @@ export class HtmlAudioEngine implements AudioEngine {
           await this.play();
         }
       } else if (!this.silentPreload && this.shouldBePlaying) {
-        this.armWatchdogTimer(18000);
+        this.armWatchdogTimer(30000);
       }
     } catch (err: unknown) {
       if (seq !== this.loadSeq || this.stopped) return;
@@ -833,13 +844,13 @@ export class HtmlAudioEngine implements AudioEngine {
       return;
     }
 
-    // Stalled or unexpectedly paused by OS after metadata loaded
+    // Stalled or unexpectedly paused by OS after metadata loaded (give 4G connections 30s before reload)
     if (this.metadataApplied) {
       if (this.el.paused && this.el.readyState >= 2) {
         void this.play();
         return;
       }
-      if (this.el.readyState < 3 && this.lastProgressAt > 0 && now - this.lastProgressAt >= 12000) {
+      if (this.el.readyState < 3 && this.lastProgressAt > 0 && now - this.lastProgressAt >= 30000) {
         this.handleMediaError();
       }
     }
@@ -1045,16 +1056,20 @@ export class HtmlAudioEngine implements AudioEngine {
         ? this.el.currentTime
         : this.pendingStartSeconds;
 
-    const retryStreamReload = async (seq: number) => {
+    const retryStreamReload = async (seq: number, bustCache: boolean) => {
       if (seq !== this.loadSeq || this.stopped || !this.el || !this.currentOpts) return;
       try {
         if (!this.tokenFetcher) {
           throw new Error('Stream token fetcher is not configured');
         }
+        const requestedQuality = getStreamQuality();
+        const preferM4a = isIOSDevice();
         const tokenRes = await this.tokenFetcher(
           opts.audioId,
           opts.episodeId,
-          opts.episodeNumber
+          opts.episodeNumber,
+          requestedQuality,
+          preferM4a
         );
         if (seq !== this.loadSeq || this.stopped || !this.el) return;
 
@@ -1065,7 +1080,8 @@ export class HtmlAudioEngine implements AudioEngine {
         saveCachedStreamUrl(
           opts.videoId,
           baseStreamUrl,
-          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined
+          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
+          tokenRes.quality || requestedQuality
         );
         const sep = baseStreamUrl.includes('?') ? '&' : '?';
         this.pendingStartSeconds = lastTime;
@@ -1077,9 +1093,9 @@ export class HtmlAudioEngine implements AudioEngine {
         this.metadataApplied = false;
         this.loadingNewStream = true;
         this.loadStartedAt = Date.now();
-        this.el.src = `${baseStreamUrl}${sep}retry=${Date.now()}`;
+        this.el.src = bustCache ? `${baseStreamUrl}${sep}retry=${Date.now()}` : baseStreamUrl;
         this.el.load();
-        this.armWatchdogTimer(18000);
+        this.armWatchdogTimer(30000);
       } catch (err: unknown) {
         const apiErr = err as { status?: number; message?: string };
         if (seq !== this.loadSeq || this.stopped) return;
@@ -1106,7 +1122,7 @@ export class HtmlAudioEngine implements AudioEngine {
       clearCachedStreamUrl(opts.videoId);
       this.usedCachedStreamUrl = false;
       this.emit('state', 'buffering');
-      void retryStreamReload(this.loadSeq);
+      void retryStreamReload(this.loadSeq, false);
       return;
     }
 
@@ -1121,7 +1137,7 @@ export class HtmlAudioEngine implements AudioEngine {
           this.onlineCleanup();
           this.onlineCleanup = null;
         }
-        void retryStreamReload(seq);
+        void retryStreamReload(seq, false);
       };
       window.addEventListener('online', onOnline, { once: true });
       this.onlineCleanup = () => window.removeEventListener('online', onOnline);
@@ -1130,6 +1146,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
     if (this.retryCount < MAX_STREAM_RETRIES) {
       const delayMs = RETRY_DELAYS_MS[this.retryCount] ?? 4000;
+      const shouldBustCache = !this.metadataApplied || this.retryCount >= 1;
       this.retryCount++;
       const seq = this.loadSeq;
       this.clearRetryTimer();
@@ -1138,7 +1155,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
-        void retryStreamReload(seq);
+        void retryStreamReload(seq, shouldBustCache);
       }, delayMs);
       return;
     }

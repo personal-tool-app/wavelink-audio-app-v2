@@ -193,20 +193,12 @@ describe('Background Audio Persistence & Progress Durability', () => {
     expect(restored.currentAudio?.id).toBe(77);
     expect(restored.currentEpisode?.id).toBe(701);
     expect(restored.currentTime).toBe(1850);
-    // Restores full listening context in paused state without unexpected autoplay
+    // Restores full listening context in paused state without unexpected autoplay or eager network load
     expect(restored.isPlaying).toBe(false);
     expect(restored.isExplicitlyPaused).toBe(true);
     expect(restored.playbackStatus).toBe('paused');
     expect(restored.activeEngine).toBe('stream');
-    expect(loadSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        audioId: 77,
-        videoId: 'bgTestVid01',
-        episodeId: 701,
-        startSeconds: 1850,
-        autoplay: false,
-      })
-    );
+    expect(loadSpy).not.toHaveBeenCalled();
   });
 
   it('retains guest listening progress in localStorage even when sessionStorage is wiped by OS kill', () => {

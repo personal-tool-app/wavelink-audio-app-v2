@@ -276,4 +276,78 @@ func TestStreamHandlerRange206And403Refresh(t *testing.T) {
 	}
 	rel1()
 	rel2()
+
+	if cc := wProbe.Header().Get("Cache-Control"); cc != "private, max-age=3600" {
+		t.Fatalf("expected Cache-Control private, max-age=3600, got %q", cc)
+	}
+}
+
+type stubOptionExtractor struct {
+	fn func(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, error)
+}
+
+func (s *stubOptionExtractor) Extract(ctx context.Context, videoID string) (*external.AudioStreamInfo, error) {
+	return s.ExtractWithOptions(ctx, videoID, external.StreamExtractOptions{Quality: external.StreamQualitySaver})
+}
+
+func (s *stubOptionExtractor) ExtractWithOptions(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, error) {
+	return s.fn(ctx, videoID, opts)
+}
+
+func TestQualityAwareTokensAndCacheVariants(t *testing.T) {
+	tm := stream.NewTokenManager("quality-secret-123")
+	tokSaver, _, err := tm.GenerateWithOptions("vidQuality1", 10, 5, "", time.Hour, external.StreamExtractOptions{
+		Quality:    external.StreamQualitySaver,
+		RequireM4A: true,
+	})
+	if err != nil {
+		t.Fatalf("GenerateWithOptions saver failed: %v", err)
+	}
+	claimsSaver, err := tm.Verify(tokSaver, "vidQuality1")
+	if err != nil {
+		t.Fatalf("Verify saver failed: %v", err)
+	}
+	optsSaver := claimsSaver.ExtractOptions(external.StreamQualityStandard)
+	if optsSaver.Quality != external.StreamQualitySaver || !optsSaver.RequireM4A {
+		t.Fatalf("unexpected extracted options: %+v", optsSaver)
+	}
+
+	var calls atomic.Int32
+	ext := &stubOptionExtractor{
+		fn: func(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, error) {
+			calls.Add(1)
+			return &external.AudioStreamInfo{
+				VideoID:       videoID,
+				URL:           "https://cdn.example/" + opts.CacheVariantKey(),
+				MIME:          "audio/mp4",
+				ContentLength: 4096,
+				ExpiresAt:     time.Now().UTC().Add(time.Hour),
+			}, nil
+		},
+	}
+
+	cache := stream.NewURLCache(ext, time.Hour, 50)
+	infoSaver, hit1, err := cache.GetWithOptions(context.Background(), "vidQuality1", external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	})
+	if err != nil || hit1 || infoSaver.URL != "https://cdn.example/saver" {
+		t.Fatalf("unexpected saver result: info=%+v hit=%v err=%v", infoSaver, hit1, err)
+	}
+
+	infoStd, hit2, err := cache.GetWithOptions(context.Background(), "vidQuality1", external.StreamExtractOptions{
+		Quality: external.StreamQualityStandard,
+	})
+	if err != nil || hit2 || infoStd.URL != "https://cdn.example/standard" {
+		t.Fatalf("unexpected standard result: info=%+v hit=%v err=%v", infoStd, hit2, err)
+	}
+
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 extractor calls for separate quality variants, got %d", calls.Load())
+	}
+
+	// Invalidate removes all variants for videoID
+	cache.Invalidate("vidQuality1")
+	if cache.Len() != 0 {
+		t.Fatalf("expected empty cache after Invalidate, got %d", cache.Len())
+	}
 }

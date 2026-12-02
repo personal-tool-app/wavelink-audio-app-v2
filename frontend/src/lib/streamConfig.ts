@@ -1,7 +1,40 @@
 import { API_BASE } from '@/lib/axiosClient';
 import { getBuildEnvValue, getWindowRuntimeEnv } from '@/lib/runtimeEnv';
+import type { StreamQuality } from '@/types';
 
 export type AudioEngineMode = 'stream' | 'youtube';
+
+export const STREAM_QUALITY_STORAGE_KEY = 'wavelink_stream_quality';
+
+export function getStreamQuality(): StreamQuality {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const saved = localStorage.getItem(STREAM_QUALITY_STORAGE_KEY);
+      if (saved === 'standard') {
+        return 'standard';
+      }
+    } catch {}
+  }
+  return 'saver';
+}
+
+export function setStreamQuality(quality: StreamQuality): StreamQuality {
+  const normalized: StreamQuality = quality === 'standard' ? 'standard' : 'saver';
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(STREAM_QUALITY_STORAGE_KEY, normalized);
+      const keysToClear: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('wavelink_stream_url_')) {
+          keysToClear.push(k);
+        }
+      }
+      keysToClear.forEach((k) => localStorage.removeItem(k));
+    } catch {}
+  }
+  return normalized;
+}
 
 /**
  * Determines whether the frontend should use the Direct Audio Stream Proxy (`stream`)

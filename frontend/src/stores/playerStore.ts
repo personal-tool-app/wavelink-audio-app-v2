@@ -47,8 +47,8 @@ declare global {
   }
 }
 
-export const htmlAudioEngine = new HtmlAudioEngine((audioId, episodeId, episodeNumber) =>
-  api.audio.getStreamToken(audioId, episodeId, episodeNumber)
+export const htmlAudioEngine = new HtmlAudioEngine((audioId, episodeId, episodeNumber, quality, preferM4a) =>
+  api.audio.getStreamToken(audioId, episodeId, episodeNumber, quality, preferM4a)
 );
 export const youtubeAudioEngine = new YouTubeEngine();
 
@@ -157,7 +157,7 @@ async function performStreamSwap(videoId: string): Promise<boolean> {
 
   const rate = store.playbackRate || 1.0;
   const swapped = await htmlAudioEngine.commitSwapFromYouTube(liveAbsSec, rate, () => {
-    youtubeAudioEngine.pause();
+    youtubeAudioEngine.stop();
   });
 
   if (swapSeq !== activeSwapSeq) {
@@ -611,7 +611,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const shouldAutoResume = false;
 
     if (canUseStream) {
-      const absStart = (targetEpisode.startSeconds || 0) + targetPos;
       set({
         currentAudio: {
           ...session.audio,
@@ -642,25 +641,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         window.__WAVELINK_ENGINE__ = 'stream';
       }
 
-      if (htmlAudioEngine.isReady()) {
-        pendingHydratedStreamPreload = null;
-        void htmlAudioEngine.load({
-          audioId: session.audio.id,
-          videoId: session.audio.youtubeVideoId,
-          episodeId: targetEpisode.id,
-          episodeNumber: targetEpisode.episodeNumber,
-          startSeconds: absStart,
-          autoplay: false,
-          playbackRate: restoredRate,
-          preloadAuto: false,
-          suppressAutoplayBlockedToast: true,
-        });
-      } else {
-        pendingHydratedStreamPreload = {
-          videoId: session.audio.youtubeVideoId,
-          autoplay: false,
-        };
-      }
+      // Lazy hydration: do NOT call htmlAudioEngine.load() until the user explicitly taps Play/Resume,
+      // preventing wasted 4G Range requests when reopening the app just to browse.
+      pendingHydratedStreamPreload = null;
       updateMediaSession(false, session.audio, targetEpisode, targetPos, targetDur, restoredRate);
       return;
     }
@@ -844,10 +827,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
 
     const canPlayYouTube = Boolean(state.currentAudio && ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function');
+    const hasGlobalAudioHost =
+      typeof document !== 'undefined' && Boolean(document.getElementById('wavelink-html-audio'));
+    const canAutoMountYouTube = Boolean(state.currentAudio && hasGlobalAudioHost && state.isPlaying && !state.isExplicitlyPaused);
     set({
       activeEngine: 'youtube',
-      playbackStatus: canPlayYouTube && state.isPlaying && !state.isExplicitlyPaused ? 'loading' : 'error',
-      ...(canPlayYouTube ? {} : { isPlaying: false, playbackError: reason || 'Không thể phát nguồn âm thanh.' }),
+      playbackStatus: (canPlayYouTube || canAutoMountYouTube) && state.isPlaying && !state.isExplicitlyPaused ? 'loading' : 'error',
+      ...(canPlayYouTube || canAutoMountYouTube ? {} : { isPlaying: false, playbackError: reason || 'Không thể phát nguồn âm thanh.' }),
       isBuffering: false,
       isSwappingToStream: false,
       isRetrying: false,
@@ -1160,9 +1146,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         playbackRate: activeRate,
       });
 
-      // Nếu stream load lâu ở foreground và YouTube player đã sẵn sàng sau cold-start,
-      // tạm bật YouTube phát ngay trong lúc <audio> vẫn tiếp tục tải nền để swap lại.
-      if (!sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground) {
+      // Chỉ bật YouTube fallback tạm thời trên desktop nếu stream load quá lâu (8s) và đã có sẵn YT player;
+      // trên mobile/PWA tuyệt đối không tải song song YouTube video để tiết kiệm dung lượng 4G.
+      if (!sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground && !shouldPreferDirectStream()) {
         slowStreamFallbackTimer = setTimeout(() => {
           slowStreamFallbackTimer = null;
           const st = get();
@@ -1192,6 +1178,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
               window.__WAVELINK_ENGINE__ = 'youtube';
             }
             try {
+              ytPlayerInstance.setPlaybackQuality?.('small');
               ytPlayerInstance.loadVideoById({
                 videoId: audio.youtubeVideoId,
                 startSeconds: livePos,
@@ -1200,7 +1187,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
             } catch {}
             startBackgroundAudio({ engine: 'youtube' });
           }
-        }, 2500);
+        }, 8000);
       }
 
       startPolling(); // Used for sleep timer check in stream mode

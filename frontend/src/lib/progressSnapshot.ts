@@ -43,6 +43,7 @@ export interface CachedStreamUrlEntry {
   streamUrl: string;
   savedAt: number;
   expiresAt?: number;
+  quality?: 'saver' | 'standard';
 }
 
 export interface LocalEpisodeProgressEntry {
@@ -453,10 +454,22 @@ export function clearLastPlaybackSession(): void {
   } catch {}
 }
 
+function readConfiguredStreamQuality(): 'saver' | 'standard' {
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (localStorage.getItem('wavelink_stream_quality') === 'standard') {
+        return 'standard';
+      }
+    } catch {}
+  }
+  return 'saver';
+}
+
 export function saveCachedStreamUrl(
   videoId: string,
   streamUrl: string,
-  expiresAtMs?: number
+  expiresAtMs?: number,
+  quality?: 'saver' | 'standard'
 ): void {
   if (typeof localStorage === 'undefined' || !videoId || !streamUrl) return;
   try {
@@ -464,6 +477,7 @@ export function saveCachedStreamUrl(
       videoId,
       streamUrl,
       savedAt: Date.now(),
+      quality: quality || readConfiguredStreamQuality(),
       ...(typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs)
         ? { expiresAt: expiresAtMs }
         : {}),
@@ -482,6 +496,11 @@ export function readCachedStreamUrl(
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedStreamUrlEntry;
     if (!parsed || !parsed.streamUrl || !parsed.savedAt) {
+      localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
+      return null;
+    }
+    const activeQuality = readConfiguredStreamQuality();
+    if (parsed.quality && parsed.quality !== activeQuality) {
       localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
       return null;
     }

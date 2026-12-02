@@ -47,6 +47,7 @@ export class YouTubeEngine implements AudioEngine {
     rateCoordinator.onVideoLoaded(options.videoId);
     if (!this.player || typeof this.player.loadVideoById !== 'function') return;
     try {
+      this.player.setPlaybackQuality?.('small');
       this.player.loadVideoById({
         videoId: options.videoId,
         startSeconds: Math.max(0, options.startSeconds || 0),

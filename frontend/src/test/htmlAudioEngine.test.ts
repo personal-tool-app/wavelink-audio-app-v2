@@ -113,16 +113,18 @@ describe('HtmlAudioEngine', () => {
     audioEl.dispatchEvent(new Event('loadedmetadata'));
     audioEl.currentTime = 450;
 
-    // Trigger 1st error -> retry #1 after 1000ms
+    // Trigger 1st error -> retry #1 after 1000ms (preserves cache without ?retry= bust on initial recovery)
     audioEl.dispatchEvent(new Event('error'));
     await vi.advanceTimersByTimeAsync(1000);
     expect(spyToken).toHaveBeenCalledTimes(2);
-    expect(audioEl.src).toContain('retry=');
+    expect(audioEl.src).toContain('tok_retry');
+    expect(audioEl.src).not.toContain('retry=');
 
-    // Trigger 2nd error -> retry #2 after 2000ms
+    // Trigger 2nd error -> retry #2 after 2000ms (busts cache with retry= timestamp)
     audioEl.dispatchEvent(new Event('error'));
     await vi.advanceTimersByTimeAsync(2000);
     expect(spyToken).toHaveBeenCalledTimes(3);
+    expect(audioEl.src).toContain('retry=');
 
     // Trigger 3rd error -> retry #3 after 4000ms
     audioEl.dispatchEvent(new Event('error'));

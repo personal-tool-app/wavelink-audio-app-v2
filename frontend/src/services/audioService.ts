@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { axiosClient } from '@/lib/axiosClient';
-import { AudioItem, AudioFilter, HomeSummaryData, YouTubePreviewData, ImportYouTubePayload, ImportResult, ImportQuota, User, StreamTokenResponse, StoryClassification } from '@/types';
+import { AudioItem, AudioFilter, HomeSummaryData, YouTubePreviewData, ImportYouTubePayload, ImportResult, ImportQuota, User, StreamTokenResponse, StreamQuality, StoryClassification } from '@/types';
 import { localDb, isMockAudio } from './localDb';
 import { extractYouTubeId, formatTime, formatDuration } from '@/lib/utils';
 import { slugifyVietnamese } from '@/lib/slug';
@@ -848,12 +848,20 @@ export const audioService = {
     };
   },
 
-  async getStreamToken(audioId: number | string, episodeId?: number, episodeNumber?: number): Promise<StreamTokenResponse> {
+  async getStreamToken(
+    audioId: number | string,
+    episodeId?: number,
+    episodeNumber?: number,
+    quality?: StreamQuality,
+    preferM4a?: boolean
+  ): Promise<StreamTokenResponse> {
     const res = await axiosClient.post<{ success: boolean; data: StreamTokenResponse; error?: { message?: string } }>(
       `/audios/${audioId}/stream-token`,
       {
         episodeId: episodeId || 0,
         episodeNumber: episodeNumber || 0,
+        ...(quality ? { quality } : {}),
+        ...(preferM4a ? { preferM4a: true } : {}),
       }
     );
     if (res.data.success && res.data.data) {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { usePlayerStore } from '@/stores/playerStore';
 import { YouTubeEngineHost } from './YouTubeEngineHost';
 
@@ -6,32 +6,13 @@ import { YouTubeEngineHost } from './YouTubeEngineHost';
  * Persistent global AudioEngine host mounted once at the application root.
  * - Always keeps a single HTML5 <audio> element mounted in stream mode so route transitions
  *   never interrupt playback.
- * - Keeps YouTubeEngineHost unmounted during idle/hydrated browsing or after close(),
- *   and arms it immediately once playback starts (or engine mode is 'youtube') for instant fallback.
+ * - Mounts YouTubeEngineHost strictly on demand when activeEngine === 'youtube' so stream mode
+ *   never downloads YouTube iframe scripts or video segments in the background.
  */
 export const AudioEngineHost: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeEngine = usePlayerStore((s) => s.activeEngine);
-  const hasCurrentAudio = usePlayerStore((s) => Boolean(s.currentAudio));
-  const isPlaybackActive = usePlayerStore(
-    (s) =>
-      s.isPlaying ||
-      s.playbackStatus === 'playing' ||
-      s.playbackStatus === 'loading' ||
-      s.playbackStatus === 'buffering'
-  );
   const setAudioElement = usePlayerStore((s) => s.setAudioElement);
-  const [ytArmed, setYtArmed] = useState(false);
-
-  useEffect(() => {
-    if (!hasCurrentAudio) {
-      setYtArmed(false);
-      return;
-    }
-    if (activeEngine === 'youtube' || isPlaybackActive) {
-      setYtArmed(true);
-    }
-  }, [hasCurrentAudio, activeEngine, isPlaybackActive]);
 
   useEffect(() => {
     setAudioElement(audioRef.current);
@@ -46,7 +27,7 @@ export const AudioEngineHost: React.FC = () => {
     }
   }, [activeEngine]);
 
-  const shouldMountYouTube = activeEngine === 'youtube' || (hasCurrentAudio && ytArmed);
+  const shouldMountYouTube = activeEngine === 'youtube';
 
   return (
     <>

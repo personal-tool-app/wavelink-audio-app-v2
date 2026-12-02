@@ -25,6 +25,7 @@ type Handler struct {
 	limiter        *ConcurrencyLimiter
 	allowedOrigins string
 	maxChunkBytes  int64
+	defaultQuality string
 	upstreamClient *http.Client
 	stats          *Stats
 }
@@ -38,7 +39,7 @@ func NewHandler(
 	maxChunkBytes int64,
 ) *Handler {
 	if maxChunkBytes <= 0 {
-		maxChunkBytes = 10 * 1024 * 1024
+		maxChunkBytes = 1 * 1024 * 1024
 	}
 	transport := &http.Transport{
 		ResponseHeaderTimeout: 15 * time.Second,
@@ -52,12 +53,18 @@ func NewHandler(
 		limiter:        limiter,
 		allowedOrigins: allowedOrigins,
 		maxChunkBytes:  maxChunkBytes,
+		defaultQuality: external.StreamQualitySaver,
 		upstreamClient: &http.Client{
 			Timeout:   0, // Never impose a total request timeout on long audio streams
 			Transport: transport,
 		},
 		stats: &Stats{},
 	}
+}
+
+// SetDefaultQuality sets the fallback stream quality when a token does not carry an explicit quality claim.
+func (h *Handler) SetDefaultQuality(quality string) {
+	h.defaultQuality = external.NormalizeStreamQuality(quality)
 }
 
 // SetUpstreamClient allows injecting a custom HTTP client (e.g., in tests).
@@ -145,7 +152,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.stats.ActiveStreams.Add(-1)
 
 	started := time.Now()
-	info, cacheHit, err := h.cache.Get(r.Context(), videoID)
+	extractOpts := claims.ExtractOptions(h.defaultQuality)
+	info, cacheHit, err := h.cache.GetWithOptions(r.Context(), videoID, extractOpts)
 	if err != nil {
 		h.stats.ExtractErrors.Add(1)
 		slog.Warn("stream extract failed", "videoId", videoID, "error", err)
@@ -178,7 +186,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.stats.Upstream403Count.Add(1)
 		h.cache.Invalidate(videoID)
 
-		info, _, err = h.cache.Get(r.Context(), videoID)
+		info, _, err = h.cache.GetWithOptions(r.Context(), videoID, extractOpts)
 		if err != nil {
 			h.stats.ExtractErrors.Add(1)
 			slog.Warn("stream re-extract after upstream 403/410 failed", "videoId", videoID, "error", err)
@@ -215,7 +223,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	hd.Set("Content-Type", mime)
 	hd.Set("Accept-Ranges", "bytes")
-	hd.Set("Cache-Control", "private, no-store")
+	hd.Set("Cache-Control", "private, max-age=3600")
 	hd.Set("X-Content-Type-Options", "nosniff")
 
 	if cl := resp.Header.Get("Content-Length"); cl != "" {

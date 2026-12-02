@@ -31,10 +31,13 @@ import {
   Trash2,
   LogOut,
   Chrome,
+  Signal,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
-import { usePlayerStore } from '@/stores/playerStore';
+import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
+import { getStreamQuality, setStreamQuality } from '@/lib/streamConfig';
+import type { StreamQuality } from '@/types';
 import { useShallow } from 'zustand/react/shallow';
 import { useMyMembership } from '@/hooks/useMembership';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -94,6 +97,29 @@ export const SettingsPage: React.FC = () => {
   const [isClearCacheModalOpen, setIsClearCacheModalOpen] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [streamQuality, setStreamQualityState] = useState<StreamQuality>(() => getStreamQuality());
+
+  const handleChangeStreamQuality = (nextQuality: StreamQuality) => {
+    const saved = setStreamQuality(nextQuality);
+    setStreamQualityState(saved);
+    const pState = usePlayerStore.getState();
+    if (
+      pState.activeEngine === 'stream' &&
+      pState.currentAudio &&
+      htmlAudioEngine.getLoadedVideoId() === pState.currentAudio.youtubeVideoId
+    ) {
+      if (pState.isPlaying && !pState.isExplicitlyPaused) {
+        pState.retryPlayback();
+      } else {
+        htmlAudioEngine.stop();
+      }
+    }
+    toast.success(
+      saved === 'saver'
+        ? 'Đã bật chế độ Tiết kiệm 4G (~48–64 kbps, ~22–30 MB/giờ).'
+        : 'Đã chuyển sang chất lượng Tiêu chuẩn (~128 kbps, ~58 MB/giờ).'
+    );
+  };
 
   const isVip = myMembership?.isVip || user?.role === 'VIP' || user?.role === 'ADMIN';
 
@@ -503,6 +529,52 @@ export const SettingsPage: React.FC = () => {
                   {s}x
                 </button>
               ))}
+            </div>
+          </div>
+
+          {/* 2b. Audio Stream Quality & 4G Data Saver */}
+          <div className="card-comic p-4 md:p-5 flex flex-col gap-3 lg:col-span-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Signal className="w-4 h-4 text-[#2A9D8F]" strokeWidth={2.5} />
+                <span className="font-extrabold text-xs sm:text-sm uppercase text-[var(--ink-primary)]">
+                  Chất Lượng Âm Thanh & Tiết Kiệm 4G
+                </span>
+              </div>
+              <span
+                className={`badge-comic text-[9px] font-black uppercase ${
+                  streamQuality === 'saver' ? 'badge-comic-teal' : 'badge-comic-yellow'
+                }`}
+              >
+                {streamQuality === 'saver' ? 'TIẾT KIỆM 4G (~48-64 KBPS)' : 'TIÊU CHUẨN (~128 KBPS)'}
+              </span>
+            </div>
+            <p className="text-xs font-medium text-[var(--ink-secondary)]">
+              Ưu tiên luồng giọng nói bitrate thấp giúp tiết kiệm hơn 60% dung lượng 4G khi nghe truyện dài tập (chỉ ~22–30 MB/giờ).
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                data-testid="stream-quality-saver-btn"
+                onClick={() => handleChangeStreamQuality('saver')}
+                className={`btn-comic text-xs py-2.5 px-3 justify-between ${
+                  streamQuality === 'saver' ? 'btn-comic-yellow' : ''
+                }`}
+              >
+                <span className="font-black">Tiết Kiệm 4G (Khuyên dùng)</span>
+                <span className="text-[10px] font-mono opacity-80">~22–30 MB/h</span>
+              </button>
+              <button
+                type="button"
+                data-testid="stream-quality-standard-btn"
+                onClick={() => handleChangeStreamQuality('standard')}
+                className={`btn-comic text-xs py-2.5 px-3 justify-between ${
+                  streamQuality === 'standard' ? 'btn-comic-yellow' : ''
+                }`}
+              >
+                <span className="font-black">Tiêu Chuẩn (Âm thanh cao)</span>
+                <span className="text-[10px] font-mono opacity-80">~58 MB/h</span>
+              </button>
             </div>
           </div>
 

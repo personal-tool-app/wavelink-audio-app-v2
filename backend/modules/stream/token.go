@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"audio-app-backend/infra/external"
 )
 
 var (
@@ -18,11 +20,13 @@ var (
 
 // StreamTokenClaims represents the signed payload authorizing access to stream a single YouTube video.
 type StreamTokenClaims struct {
-	VideoID  string `json:"v"`
-	AudioID  uint   `json:"a"`
-	UserID   uint   `json:"u,omitempty"`
-	GuestKey string `json:"g,omitempty"`
-	Exp      int64  `json:"exp"`
+	VideoID    string `json:"v"`
+	AudioID    uint   `json:"a"`
+	UserID     uint   `json:"u,omitempty"`
+	GuestKey   string `json:"g,omitempty"`
+	Quality    string `json:"q,omitempty"`
+	RequireM4A bool   `json:"m4a,omitempty"`
+	Exp        int64  `json:"exp"`
 }
 
 // TokenManager generates and verifies short-lived HMAC-SHA256 stream tokens.
@@ -38,6 +42,16 @@ func NewTokenManager(secret string) *TokenManager {
 }
 
 func (tm *TokenManager) Generate(videoID string, audioID, userID uint, guestKey string, ttl time.Duration) (string, time.Time, error) {
+	return tm.GenerateWithOptions(videoID, audioID, userID, guestKey, ttl, external.StreamExtractOptions{})
+}
+
+func (tm *TokenManager) GenerateWithOptions(
+	videoID string,
+	audioID, userID uint,
+	guestKey string,
+	ttl time.Duration,
+	opts external.StreamExtractOptions,
+) (string, time.Time, error) {
 	if strings.TrimSpace(videoID) == "" {
 		return "", time.Time{}, errors.New("videoID required")
 	}
@@ -45,12 +59,18 @@ func (tm *TokenManager) Generate(videoID string, audioID, userID uint, guestKey 
 		ttl = 6 * time.Hour
 	}
 	expiresAt := time.Now().UTC().Add(ttl)
+	quality := ""
+	if strings.TrimSpace(opts.Quality) != "" {
+		quality = external.NormalizeStreamQuality(opts.Quality)
+	}
 	claims := StreamTokenClaims{
-		VideoID:  videoID,
-		AudioID:  audioID,
-		UserID:   userID,
-		GuestKey: guestKey,
-		Exp:      expiresAt.Unix(),
+		VideoID:    videoID,
+		AudioID:    audioID,
+		UserID:     userID,
+		GuestKey:   guestKey,
+		Quality:    quality,
+		RequireM4A: opts.RequireM4A,
+		Exp:        expiresAt.Unix(),
 	}
 	payloadBytes, err := json.Marshal(claims)
 	if err != nil {
@@ -107,4 +127,16 @@ func (c *StreamTokenClaims) SubjectKey() string {
 		return "g:" + c.GuestKey
 	}
 	return "g:anon"
+}
+
+// ExtractOptions resolves effective extraction options for this token.
+func (c *StreamTokenClaims) ExtractOptions(defaultQuality string) external.StreamExtractOptions {
+	q := c.Quality
+	if strings.TrimSpace(q) == "" {
+		q = defaultQuality
+	}
+	return external.StreamExtractOptions{
+		Quality:    external.NormalizeStreamQuality(q),
+		RequireM4A: c.RequireM4A,
+	}
 }

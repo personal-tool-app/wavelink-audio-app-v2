@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -41,17 +42,27 @@ func NewURLCache(extractor external.StreamExtractor, defaultTTL time.Duration, m
 	}
 }
 
+func cacheKey(videoID string, opts external.StreamExtractOptions) string {
+	return videoID + "|" + opts.CacheVariantKey()
+}
+
 // Get returns a valid cached AudioStreamInfo or extracts one using singleflight coalescing.
 func (c *URLCache) Get(ctx context.Context, videoID string) (*external.AudioStreamInfo, bool, error) {
+	return c.GetWithOptions(ctx, videoID, external.StreamExtractOptions{Quality: external.StreamQualitySaver})
+}
+
+// GetWithOptions returns a valid cached AudioStreamInfo for the specified quality/container options.
+func (c *URLCache) GetWithOptions(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, bool, error) {
 	now := time.Now().UTC()
+	key := cacheKey(videoID, opts)
 
 	c.mu.Lock()
-	if cached, ok := c.entries[videoID]; ok && cached != nil && now.Before(cached.ExpiresAt) {
+	if cached, ok := c.entries[key]; ok && cached != nil && now.Before(cached.ExpiresAt) {
 		c.mu.Unlock()
 		return cached, true, nil
 	}
 
-	if call, waiting := c.inflight[videoID]; waiting {
+	if call, waiting := c.inflight[key]; waiting {
 		c.mu.Unlock()
 		call.wg.Wait()
 		if call.err != nil {
@@ -62,12 +73,18 @@ func (c *URLCache) Get(ctx context.Context, videoID string) (*external.AudioStre
 
 	call := &inflightCall{}
 	call.wg.Add(1)
-	c.inflight[videoID] = call
+	c.inflight[key] = call
 	c.mu.Unlock()
 
 	// Run extraction on a detached timeout context so one cancelled seek request doesn't abort shared work.
 	extractCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	info, err := c.extractor.Extract(extractCtx, videoID)
+	var info *external.AudioStreamInfo
+	var err error
+	if optEx, ok := c.extractor.(external.OptionStreamExtractor); ok {
+		info, err = optEx.ExtractWithOptions(extractCtx, videoID, opts)
+	} else {
+		info, err = c.extractor.Extract(extractCtx, videoID)
+	}
 	cancel()
 
 	if err == nil && info != nil {
@@ -80,10 +97,10 @@ func (c *URLCache) Get(ctx context.Context, videoID string) (*external.AudioStre
 	}
 
 	c.mu.Lock()
-	delete(c.inflight, videoID)
+	delete(c.inflight, key)
 	if err == nil && info != nil {
 		c.evictIfNeededLocked()
-		c.entries[videoID] = info
+		c.entries[key] = info
 	}
 	c.mu.Unlock()
 
@@ -97,25 +114,36 @@ func (c *URLCache) Get(ctx context.Context, videoID string) (*external.AudioStre
 	return info, false, nil
 }
 
-// Invalidate removes a cached video entry (e.g. after upstream 403/410).
+// Invalidate removes all cached quality variants for a video (e.g. after upstream 403/410).
 func (c *URLCache) Invalidate(videoID string) {
+	prefix := videoID + "|"
 	c.mu.Lock()
-	delete(c.entries, videoID)
+	for k := range c.entries {
+		if k == videoID || strings.HasPrefix(k, prefix) {
+			delete(c.entries, k)
+		}
+	}
 	c.mu.Unlock()
 }
 
 // Warm triggers a non-blocking background extraction if not already cached or in flight.
 func (c *URLCache) Warm(videoID string) {
+	c.WarmWithOptions(videoID, external.StreamExtractOptions{Quality: external.StreamQualitySaver})
+}
+
+// WarmWithOptions triggers a non-blocking background extraction for specific quality/container options.
+func (c *URLCache) WarmWithOptions(videoID string, opts external.StreamExtractOptions) {
 	if c.extractor == nil || !external.ValidateVideoID(videoID) {
 		return
 	}
 	now := time.Now().UTC()
+	key := cacheKey(videoID, opts)
 	c.mu.Lock()
-	if cached, ok := c.entries[videoID]; ok && cached != nil && now.Before(cached.ExpiresAt) {
+	if cached, ok := c.entries[key]; ok && cached != nil && now.Before(cached.ExpiresAt) {
 		c.mu.Unlock()
 		return
 	}
-	if _, waiting := c.inflight[videoID]; waiting {
+	if _, waiting := c.inflight[key]; waiting {
 		c.mu.Unlock()
 		return
 	}
@@ -124,7 +152,7 @@ func (c *URLCache) Warm(videoID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
-		_, _, _ = c.Get(ctx, videoID)
+		_, _, _ = c.GetWithOptions(ctx, videoID, opts)
 	}()
 }
 

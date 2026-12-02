@@ -291,16 +291,21 @@ describe('Android Chrome PWA Optimizations', () => {
     expect(state.currentTime).toBe(940);
     expect(state.playbackRate).toBe(1.5);
     expect(state.activeEngine).toBe('stream');
-    // Context restored in paused state (never auto-plays without explicit user tap)
+    // Context restored in paused state (never auto-plays or eagerly fetches stream before user tap)
     expect(state.isPlaying).toBe(false);
     expect(state.isExplicitlyPaused).toBe(true);
     expect(state.playbackStatus).toBe('paused');
     expect(state.isSwappingToStream).toBe(false);
     expect(tokenSpy).not.toHaveBeenCalled();
     expect(fakeYtPlayer.loadVideoById).not.toHaveBeenCalled();
-    expect(audioEl.preload).toBe('metadata');
+    expect(audioEl.load).not.toHaveBeenCalled();
+
+    // Tapping Play primes gesture and loads Direct Stream from cached URL without hitting getStreamToken
+    usePlayerStore.getState().togglePlay();
+    await Promise.resolve();
+    expect(tokenSpy).not.toHaveBeenCalled();
     expect(audioEl.src).toBe('https://stream.example.com/stream/pwa_vid_303?st=cached_tok');
-    expect(audioEl.load).toHaveBeenCalledTimes(1);
+    expect(audioEl.load).toHaveBeenCalled();
   });
 
   it('clears stale session after 5 minutes on hydrate while keeping local progress snapshot and refreshes stale cached stream URL on media error', async () => {

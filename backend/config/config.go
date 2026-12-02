@@ -58,6 +58,9 @@ type Config struct {
 	YtDlpPath                  string
 	YtDlpCookiesFile           string
 	StreamAudioFormat          string
+	StreamSaverAudioFormat     string
+	StreamSaverM4AFormat       string
+	StreamDefaultQuality       string
 	StreamBaseURL              string
 	TrustedProxies             string
 }
@@ -171,10 +174,13 @@ func Load() *Config {
 		StreamURLTTLMinutes:        getEnvInt("STREAM_URL_TTL_MINUTES", 210),
 		StreamMaxConcurrentPerUser: getEnvInt("STREAM_MAX_CONCURRENT_PER_USER", 4),
 		StreamMaxConcurrentExtract: getEnvInt("STREAM_MAX_CONCURRENT_EXTRACT", 2),
-		StreamChunkSizeBytes:       getEnvInt64("STREAM_CHUNK_SIZE_BYTES", 10*1024*1024),
+		StreamChunkSizeBytes:       getEnvInt64("STREAM_CHUNK_SIZE_BYTES", 1*1024*1024),
 		YtDlpPath:                  getEnv("YTDLP_PATH", "yt-dlp"),
 		YtDlpCookiesFile:           getEnv("YTDLP_COOKIES_FILE", ""),
 		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
+		StreamSaverAudioFormat:     getEnv("STREAM_SAVER_AUDIO_FORMAT", "bestaudio[ext=m4a][abr<=80]/bestaudio[acodec^=mp4a][abr<=80]/bestaudio[abr<=80]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
+		StreamSaverM4AFormat:       getEnv("STREAM_SAVER_M4A_FORMAT", "bestaudio[ext=m4a][abr<=80]/bestaudio[acodec^=mp4a][abr<=80]/bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
+		StreamDefaultQuality:       normalizeQualityEnv(getEnv("STREAM_DEFAULT_QUALITY", "saver")),
 		StreamBaseURL:              strings.TrimRight(getEnv("STREAM_BASE_URL", ""), "/"),
 		TrustedProxies:             getEnv("TRUSTED_PROXIES", ""),
 	}
@@ -210,6 +216,13 @@ func getEnvInt64(key string, defaultVal int64) int64 {
 		}
 	}
 	return defaultVal
+}
+
+func normalizeQualityEnv(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "standard") {
+		return "standard"
+	}
+	return "saver"
 }
 
 func getEnvBool(key string, defaultVal bool) bool {
