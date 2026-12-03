@@ -166,6 +166,7 @@ export const audioService = {
             topPopular: Array.isArray(res.data.data.topPopular) ? res.data.data.topPopular : [],
             marathonPicks: Array.isArray(res.data.data.marathonPicks) ? res.data.data.marathonPicks : [],
             seriesCandidates: Array.isArray(res.data.data.seriesCandidates) ? res.data.data.seriesCandidates : [],
+            seriesList: Array.isArray(res.data.data.seriesList) ? res.data.data.seriesList : [],
             topAuthors: Array.isArray(res.data.data.topAuthors) ? res.data.data.topAuthors : [],
           };
         }

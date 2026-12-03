@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { usePlayerStore } from '@/stores/playerStore';
 import { SeriesPlayerPage } from '@/views/SeriesPlayerPage';
 import { HomePage } from '@/views/HomePage';
+import { LibraryPage } from '@/views/LibraryPage';
 import { AudioItem, Series } from '@/types';
 
 const mockSeries: Series = {
@@ -93,6 +94,8 @@ const mockSeries: Series = {
   ],
 };
 
+const mockFetchMoreSeries = vi.fn();
+
 vi.mock('@/hooks/useSeries', () => ({
   useSeriesDetail: () => ({
     data: mockSeries,
@@ -100,6 +103,23 @@ vi.mock('@/hooks/useSeries', () => ({
     isError: false,
   }),
   useSeriesList: () => ({ data: { items: [] }, isLoading: false }),
+  useInfiniteSeriesList: () => ({
+    data: {
+      pages: [
+        {
+          items: Array.from({ length: 10 }, (_, i) => ({
+            ...mockSeries,
+            id: 100 + i,
+            title: `Bộ Truyện Số ${i + 1}`,
+          })),
+          pagination: { page: 1, limit: 10, total: 15, totalPages: 2 },
+        },
+      ],
+    },
+    hasNextPage: true,
+    isFetchingNextPage: false,
+    fetchNextPage: mockFetchMoreSeries,
+  }),
   useUnassignedAudios: () => ({ data: [], isLoading: false }),
   useSeriesMutations: () => ({
     createSeries: { mutateAsync: vi.fn() },
@@ -242,5 +262,69 @@ describe('Series Feature (PlayerStore Queue & Adaptive Episode List)', () => {
     expect(screen.getByTestId('hero-carousel-track')).toHaveTextContent('Phàm Nhân Tu Tiên (Trọn Bộ)');
     expect(screen.getByTestId('home-audios-scroller')).toHaveTextContent('Phàm Nhân Tu Tiên (Trọn Bộ)');
     expect(screen.getByTestId('marathon-horizontal-scroller')).toHaveTextContent('Phàm Nhân Tu Tiên (Trọn Bộ)');
+  });
+
+  it('audioService.getHomeSummary preserves seriesList returned by backend', async () => {
+    const { axiosClient } = await import('@/lib/axiosClient');
+    const { audioService } = await import('@/services/audioService');
+    const spy = vi.spyOn(axiosClient, 'get').mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          topPopular: [],
+          marathonPicks: [],
+          seriesCandidates: [],
+          seriesList: [mockSeries],
+          topAuthors: [],
+        },
+      },
+    } as never);
+
+    const summary = await audioService.getHomeSummary(true);
+    expect(summary.seriesList).toHaveLength(1);
+    expect(summary.seriesList?.[0].id).toBe(101);
+    spy.mockRestore();
+  });
+
+  it('LibraryPage separates Bộ Truyện and Truyện Audio sections and loads next series batch on horizontal scroll', async () => {
+    mockFetchMoreSeries.mockClear();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { api } = await import('@/services/api');
+    vi.spyOn(api.audio, 'getAudios').mockResolvedValue([
+      {
+        id: 201,
+        youtubeVideoId: 'libVid201',
+        youtubeUrl: 'https://youtube.com/watch?v=libVid201',
+        title: 'Truyện Lẻ 201',
+        author: 'Tác Giả Lẻ',
+        categoryId: 1,
+        thumbnailUrl: '',
+        totalDurationSeconds: 1200,
+        totalEpisodes: 1,
+      },
+    ]);
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/library']}>
+          <Routes>
+            <Route path="/library" element={<LibraryPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(await screen.findByRole('region', { name: 'Khu vực Bộ Truyện' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Khu vực Truyện Audio' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Bộ Truyện/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Truyện Audio & Video/i })).toBeInTheDocument();
+
+    const scroller = screen.getByTestId('library-series-scroller');
+    Object.defineProperty(scroller, 'scrollWidth', { value: 1200, configurable: true });
+    Object.defineProperty(scroller, 'clientWidth', { value: 400, configurable: true });
+    Object.defineProperty(scroller, 'scrollLeft', { value: 750, configurable: true });
+    fireEvent.scroll(scroller);
+
+    expect(mockFetchMoreSeries).toHaveBeenCalledTimes(1);
   });
 });

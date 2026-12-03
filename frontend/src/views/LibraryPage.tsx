@@ -12,9 +12,12 @@ import {
   Pause,
   RefreshCw,
   Layers,
+  Headphones,
+  Plus,
+  Loader2,
 } from 'lucide-react';
 import { useAudios, useToggleFavorite } from '@/hooks/useAudio';
-import { useSeriesList } from '@/hooks/useSeries';
+import { useInfiniteSeriesList } from '@/hooks/useSeries';
 import { useCategories } from '@/hooks/useCategories';
 import { useTags } from '@/hooks/useTags';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -149,18 +152,48 @@ export const LibraryPage: React.FC = () => {
   );
 
   const { data: audios = [], isLoading } = useAudios(libraryFilter);
+
   const shouldFetchSeries =
     (activeStatus === 'all' || isViewingMyStories) && !urlUserId;
-  const { data: seriesResp } = useSeriesList(
+  const {
+    data: seriesPages,
+    hasNextPage: hasMoreSeries,
+    isFetchingNextPage: isFetchingMoreSeries,
+    fetchNextPage: fetchMoreSeries,
+  } = useInfiniteSeriesList(
     {
       search: searchQuery || undefined,
       categoryId: activeCategory || undefined,
       my: isViewingMyStories || undefined,
-      limit: 12,
+      limit: 10,
     },
     shouldFetchSeries
   );
-  const matchingSeries = shouldFetchSeries ? seriesResp?.items || [] : [];
+  const matchingSeries = React.useMemo(() => {
+    if (!shouldFetchSeries || !seriesPages?.pages) return [];
+    const seen = new Set<number>();
+    const list: NonNullable<typeof seriesPages.pages>[number]['items'] = [];
+    for (const page of seriesPages.pages) {
+      for (const item of page.items || []) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          list.push(item);
+        }
+      }
+    }
+    return list;
+  }, [shouldFetchSeries, seriesPages]);
+  const totalMatchingSeries =
+    seriesPages?.pages?.[0]?.pagination?.total ?? matchingSeries.length;
+
+  const handleSeriesHorizontalScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (!hasMoreSeries || isFetchingMoreSeries) return;
+    const el = e.currentTarget;
+    if (el.scrollLeft <= 0) return;
+    if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 160) {
+      void fetchMoreSeries();
+    }
+  };
 
   const filterScopeKey = `${searchQuery}|${activeCategory ?? ''}|${activeStatus}|${urlUserId}`;
   const lastKnownMetaRef = useRef<{ scopeKey: string; meta: AudioListPaginationMeta } | null>(null);
@@ -533,30 +566,58 @@ export const LibraryPage: React.FC = () => {
         )}
       </div>
 
-      {/* 4b. Matching Series Shelf */}
+      {/* 4b. Khu vực Bộ Truyện (Tải 10 bộ mỗi lần, cuộn ngang tới cuối để tải tiếp) */}
       {matchingSeries.length > 0 && (
-        <section className="flex flex-col gap-2.5">
-          <div className="flex items-center gap-1.5">
-            <Layers className="w-4 h-4 text-[#8338EC]" strokeWidth={2.5} />
-            <h2 className="font-comic font-extrabold text-xs uppercase text-[var(--ink-primary)] tracking-tight">
-              Bộ Truyện ({matchingSeries.length})
-            </h2>
+        <section
+          aria-label="Khu vực Bộ Truyện"
+          className="flex flex-col gap-3 pt-1 pb-3 border-b-2 border-[var(--border-ink)]/15"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg border-2 border-[var(--border-ink)] bg-[#8338EC] text-white flex items-center justify-center shadow-comic-sm shrink-0">
+                <Layers className="w-4 h-4" strokeWidth={2.5} />
+              </div>
+              <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight">
+                Bộ Truyện
+              </h2>
+              <span className="badge-comic badge-comic-purple text-[9px] py-0 px-2 font-black">
+                {totalMatchingSeries} bộ
+              </span>
+            </div>
+            {hasMoreSeries && (
+              <span className="text-[11px] font-bold text-[var(--ink-muted)]">
+                Lướt ngang xem thêm →
+              </span>
+            )}
           </div>
-          <div className="flex overflow-x-auto gap-3 pb-1.5 no-scrollbar flex-nowrap">
+
+          <div
+            data-testid="library-series-scroller"
+            onScroll={handleSeriesHorizontalScroll}
+            className="flex overflow-x-auto gap-3 pb-1.5 no-scrollbar flex-nowrap"
+          >
             {matchingSeries.map((s) => (
               <Link
                 key={`lib-series-${s.id}`}
                 to={`/series/${s.id}`}
-                className="w-60 shrink-0 card-comic p-2.5 flex items-center gap-2.5 hover:bg-[var(--surface-accent-soft)] transition-colors group"
+                className="w-64 shrink-0 card-comic p-2.5 flex items-center gap-2.5 hover:bg-[var(--surface-accent-soft)] transition-colors group"
               >
                 <img
                   src={getOptimizedThumbnailUrl(s.thumbnailUrl || '/wavelink-icon.png', 'card')}
                   alt={s.title}
-                  className="w-12 h-16 rounded-lg object-cover border border-[var(--border-ink)] shrink-0"
+                  width={56}
+                  height={72}
+                  loading="lazy"
+                  decoding="async"
+                  onError={(e) => handleImageFallback(e, s.thumbnailUrl || '/wavelink-icon.png')}
+                  className="w-14 h-[72px] rounded-lg object-cover border-2 border-[var(--border-ink)] shrink-0"
                 />
                 <div className="min-w-0 flex-1 flex flex-col gap-1">
                   <span className="font-extrabold text-xs text-[var(--ink-primary)] line-clamp-2 group-hover:text-[#3A86FF]">
                     {s.title}
+                  </span>
+                  <span className="text-[10px] font-semibold text-[var(--ink-muted)] truncate">
+                    {s.author || 'YouTube'}
                   </span>
                   <div className="flex items-center gap-1 flex-wrap">
                     <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1.5">
@@ -569,11 +630,47 @@ export const LibraryPage: React.FC = () => {
                 </div>
               </Link>
             ))}
+
+            {hasMoreSeries && (
+              <button
+                type="button"
+                data-testid="library-series-load-more-btn"
+                onClick={() => void fetchMoreSeries()}
+                disabled={isFetchingMoreSeries}
+                className="w-32 shrink-0 card-comic p-3 flex flex-col items-center justify-center gap-1.5 text-center hover:bg-[#FFE600] hover:text-[#111113] transition-colors cursor-pointer"
+              >
+                {isFetchingMoreSeries ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Plus className="w-5 h-5" strokeWidth={2.5} />
+                )}
+                <span className="font-comic font-extrabold text-[11px] uppercase">
+                  {isFetchingMoreSeries ? 'Đang tải...' : 'Xem thêm'}
+                </span>
+              </button>
+            )}
           </div>
         </section>
       )}
 
-      {/* 5. Audio Cards Container */}
+      {/* 5. Khu vực Truyện Audio & Video (Tách biệt rõ ràng với Bộ Truyện) */}
+      <section aria-label="Khu vực Truyện Audio" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-7 h-7 rounded-lg border-2 border-[var(--border-ink)] bg-[#FFE600] text-[#111113] flex items-center justify-center shadow-comic-sm shrink-0">
+              <Headphones className="w-4 h-4" strokeWidth={2.5} />
+            </div>
+            <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight">
+              Truyện Audio &amp; Video
+            </h2>
+            {(serverMeta?.total ?? uniqueAudios.length) > 0 && (
+              <span className="badge-comic badge-comic-yellow text-[9px] py-0 px-2 font-black text-[#111113]">
+                {serverMeta?.total ?? uniqueAudios.length} audio
+              </span>
+            )}
+          </div>
+        </div>
+
       {showSkeletonFallback ? (
         <LibraryListSkeleton />
       ) : isLoading && uniqueAudios.length === 0 ? (
@@ -585,6 +682,10 @@ export const LibraryPage: React.FC = () => {
           actionText="Xóa tất cả bộ lọc"
           onAction={handleResetFilters}
         />
+      ) : uniqueAudios.length === 0 ? (
+        <div className="card-comic p-5 text-center text-xs font-bold text-[var(--ink-muted)]">
+          Không có audio lẻ nào khớp bộ lọc hiện tại (xem khu vực Bộ Truyện ở trên).
+        </div>
       ) : (
         <div
           className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5"
@@ -830,6 +931,7 @@ export const LibraryPage: React.FC = () => {
           }}
         />
       )}
+      </section>
     </div>
   );
 };

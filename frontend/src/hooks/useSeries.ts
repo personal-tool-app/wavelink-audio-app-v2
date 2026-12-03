@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { seriesService, SeriesFilter } from '@/services/seriesService';
 import { CreateSeriesPayload, UpdateSeriesPayload } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
@@ -8,6 +8,27 @@ export function useSeriesList(filter: SeriesFilter = {}, enabled = true) {
   return useQuery({
     queryKey: ['series', 'list', filter],
     queryFn: () => seriesService.listSeries(filter),
+    enabled: isLive && enabled,
+    staleTime: 30_000,
+  });
+}
+
+export function useInfiniteSeriesList(
+  filter: Omit<SeriesFilter, 'page' | 'all'> = {},
+  enabled = true
+) {
+  const { isLive } = useAuthStore();
+  const limit = filter.limit || 10;
+  return useInfiniteQuery({
+    queryKey: ['series', 'infinite', { ...filter, limit }],
+    initialPageParam: 1,
+    queryFn: ({ pageParam }) =>
+      seriesService.listSeries({ ...filter, page: pageParam, limit }),
+    getNextPageParam: (lastPage) => {
+      const pag = lastPage?.pagination;
+      if (!pag) return undefined;
+      return pag.page < pag.totalPages ? pag.page + 1 : undefined;
+    },
     enabled: isLive && enabled,
     staleTime: 30_000,
   });
