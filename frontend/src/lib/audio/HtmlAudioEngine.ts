@@ -1,5 +1,11 @@
 import type { StreamQuality, StreamTokenResponse } from '@/types';
-import { buildStreamUrl, getStreamQuality, isIOSDevice, markVideoStreamFailed } from '@/lib/streamConfig';
+import {
+  buildStreamUrl,
+  getStreamQuality,
+  isIOSDevice,
+  markVideoStreamFailed,
+  setStreamQuality,
+} from '@/lib/streamConfig';
 import {
   clearCachedStreamUrl,
   readCachedStreamUrl,
@@ -38,6 +44,26 @@ function applyPreservesPitch(el: HTMLAudioElement): void {
     media.mozPreservesPitch = true;
     media.webkitPreservesPitch = true;
   } catch {}
+}
+
+function cacheResolvedStreamUrl(
+  videoId: string,
+  streamUrl: string,
+  tokenRes: StreamTokenResponse,
+  requestedQuality: StreamQuality
+): void {
+  const resolvedQuality = tokenRes.quality || requestedQuality;
+  if (requestedQuality === 'high' && tokenRes.quality && tokenRes.quality !== 'high') {
+    // Sync downgraded quality back to localStorage before saving so cache & UI stay consistent
+    setStreamQuality(tokenRes.quality);
+  }
+  const parsedExpiresAt = tokenRes.expiresAt ? Date.parse(tokenRes.expiresAt) : NaN;
+  saveCachedStreamUrl(
+    videoId,
+    streamUrl,
+    Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
+    resolvedQuality
+  );
 }
 
 /**
@@ -584,13 +610,7 @@ export class HtmlAudioEngine implements AudioEngine {
         this.tokenIssuedAt = Date.now();
         this.usedCachedStreamUrl = false;
         streamUrl = buildStreamUrl(tokenRes.streamUrl, options.videoId, tokenRes.streamToken);
-        const parsedExpiresAt = tokenRes.expiresAt ? Date.parse(tokenRes.expiresAt) : NaN;
-        saveCachedStreamUrl(
-          options.videoId,
-          streamUrl,
-          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
-          tokenRes.quality || requestedQuality
-        );
+        cacheResolvedStreamUrl(options.videoId, streamUrl, tokenRes, requestedQuality);
       }
       applyPreservesPitch(el);
       try {
@@ -1076,13 +1096,7 @@ export class HtmlAudioEngine implements AudioEngine {
         this.tokenIssuedAt = Date.now();
         this.usedCachedStreamUrl = false;
         const baseStreamUrl = buildStreamUrl(tokenRes.streamUrl, opts.videoId, tokenRes.streamToken);
-        const parsedExpiresAt = tokenRes.expiresAt ? Date.parse(tokenRes.expiresAt) : NaN;
-        saveCachedStreamUrl(
-          opts.videoId,
-          baseStreamUrl,
-          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
-          tokenRes.quality || requestedQuality
-        );
+        cacheResolvedStreamUrl(opts.videoId, baseStreamUrl, tokenRes, requestedQuality);
         const sep = baseStreamUrl.includes('?') ? '&' : '?';
         this.pendingStartSeconds = lastTime;
         this.initialSeekTarget = lastTime > 1 ? lastTime : null;

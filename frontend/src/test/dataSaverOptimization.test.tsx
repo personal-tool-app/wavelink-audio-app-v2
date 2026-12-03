@@ -6,7 +6,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AudioEngineHost } from '@/components/layout/AudioEngineHost';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
 import {
+  getEffectiveStreamQuality,
   getStreamQuality,
+  hasHighQualityAccess,
   isVideoStreamFailed,
   markVideoStreamFailed,
   setStreamQuality,
@@ -285,5 +287,165 @@ describe('Data Saver & Bandwidth Optimization', () => {
     const recoverBtn = screen.getByTestId('player-recover-stream-btn');
     fireEvent.click(recoverBtn);
     expect(usePlayerStore.getState().activeEngine).toBe('stream');
+  });
+
+  it('grants high quality access only to active VIP members within expiry and admins', () => {
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    const futureIso = new Date(Date.now() + 3600_000).toISOString();
+
+    expect(hasHighQualityAccess(null)).toBe(false);
+    expect(hasHighQualityAccess({ role: 'USER', isGuest: true })).toBe(false);
+    expect(hasHighQualityAccess({ role: 'VIP', isGuest: true, vipExpiresAt: futureIso })).toBe(false);
+    expect(hasHighQualityAccess({ role: 'USER' })).toBe(false);
+    expect(hasHighQualityAccess({ role: 'VIP', membership: 'VIP', vipExpiresAt: pastIso })).toBe(false);
+    expect(
+      hasHighQualityAccess(
+        { role: 'USER' },
+        { role: 'VIP', isVip: true, vipExpiresAt: pastIso }
+      )
+    ).toBe(false);
+
+    expect(hasHighQualityAccess({ role: 'VIP', vipExpiresAt: futureIso })).toBe(true);
+    expect(
+      hasHighQualityAccess(
+        { role: 'USER' },
+        { role: 'VIP', isVip: true, vipExpiresAt: futureIso }
+      )
+    ).toBe(true);
+    expect(hasHighQualityAccess({ role: 'ADMIN' })).toBe(true);
+
+    setStreamQuality('high');
+    expect(getEffectiveStreamQuality(false)).toBe('standard');
+    expect(getEffectiveStreamQuality(true)).toBe('high');
+  });
+
+  it('locks high quality tier in SettingsPage for expired/free users and unlocks for active VIP', () => {
+    const pastIso = new Date(Date.now() - 60_000).toISOString();
+    const futureIso = new Date(Date.now() + 3600_000).toISOString();
+
+    // Expired VIP with stale 'high' in storage should auto-downgrade to 'standard'
+    setStreamQuality('high');
+    useAuthStore.setState({
+      isLive: false,
+      isInitialized: true,
+      isLoading: false,
+      user: { id: 10, username: 'expiredvip', email: 'exp@e.com', role: 'VIP', membership: 'VIP', vipExpiresAt: pastIso },
+    });
+
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc1}>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(getStreamQuality()).toBe('standard');
+    expect(screen.getByTestId('stream-quality-high-upgrade-btn')).toBeInTheDocument();
+    const highBtnLocked = screen.getByTestId('stream-quality-high-btn');
+    expect(highBtnLocked).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(highBtnLocked);
+    expect(getStreamQuality()).toBe('standard');
+    unmount();
+
+    // Active VIP can select 'high' freely without upgrade prompt
+    useAuthStore.setState({
+      isLive: false,
+      isInitialized: true,
+      isLoading: false,
+      user: { id: 11, username: 'activevip', email: 'vip@e.com', role: 'VIP', membership: 'VIP', vipExpiresAt: futureIso },
+    });
+
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc2}>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    expect(screen.queryByTestId('stream-quality-high-upgrade-btn')).not.toBeInTheDocument();
+    const highBtnUnlocked = screen.getByTestId('stream-quality-high-btn');
+    expect(highBtnUnlocked).not.toHaveAttribute('aria-disabled');
+    fireEvent.click(highBtnUnlocked);
+    expect(getStreamQuality()).toBe('high');
+    expect(screen.getByTestId('stream-quality-active-badge')).toHaveTextContent(/CAO NHẤT VIP/i);
+  });
+
+  it('syncs server quality downgrade from high to standard in HtmlAudioEngine and reflects effective tier on PlayerPage', async () => {
+    setStreamQuality('high');
+    const tokenFetcher = vi.fn().mockResolvedValue({
+      streamToken: 'tok_downgraded_std',
+      videoId: 'saverVid801',
+      streamPath: '/stream/saverVid801?st=tok_downgraded_std',
+      streamUrl: 'https://stream.example.com/stream/saverVid801?st=tok_downgraded_std',
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      quality: 'standard' as const,
+    });
+
+    const audioEl = document.createElement('audio');
+    audioEl.load = vi.fn();
+    audioEl.play = vi.fn().mockResolvedValue(undefined);
+    audioEl.pause = vi.fn();
+
+    const engine = new HtmlAudioEngine(tokenFetcher);
+    engine.attachElement(audioEl);
+    await engine.load({
+      audioId: 801,
+      videoId: 'saverVid801',
+      episodeId: 8011,
+      episodeNumber: 1,
+      startSeconds: 0,
+      autoplay: false,
+      playbackRate: 1.0,
+    });
+
+    expect(tokenFetcher).toHaveBeenCalledWith(801, 8011, 1, 'high', false);
+    expect(getStreamQuality()).toBe('standard');
+    expect(readCachedStreamUrl('saverVid801')?.quality).toBe('standard');
+
+    // Stale 'high' on free user must show Tiêu chuẩn badge on PlayerPage, while active VIP shows Cao Nhất (VIP)
+    setStreamQuality('high');
+    usePlayerStore.setState({
+      currentAudio: sampleTrack,
+      currentEpisode: sampleTrack.episodes![0],
+      activeEngine: 'stream',
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/801']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage initialAudio={sampleTrack} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByTestId('player-engine-status-badge')).toHaveTextContent(/Tiêu chuẩn/i);
+    unmount();
+
+    useAuthStore.setState({
+      user: {
+        id: 21,
+        username: 'vip',
+        email: 'vip@e.com',
+        role: 'VIP',
+        vipExpiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      },
+    });
+    const qcVip = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qcVip}>
+        <MemoryRouter initialEntries={['/player/801']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage initialAudio={sampleTrack} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    expect(screen.getByTestId('player-engine-status-badge')).toHaveTextContent(/Cao nhất \(VIP/i);
   });
 });

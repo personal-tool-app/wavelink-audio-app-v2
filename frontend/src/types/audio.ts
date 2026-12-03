@@ -119,7 +119,7 @@ export interface ImportQuota {
   reason?: string;
 }
 
-export type StreamQuality = 'saver' | 'standard';
+export type StreamQuality = 'saver' | 'standard' | 'high';
 
 export interface StreamTokenResponse {
   streamToken: string;

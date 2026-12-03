@@ -1564,8 +1564,25 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 	if rawQuality == "" {
 		rawQuality = h.defaultStreamQuality
 	}
+	resolvedQuality := external.NormalizeStreamQuality(rawQuality)
+	if resolvedQuality == external.StreamQualityHigh {
+		if !logic.IsActiveVIPOrAdmin(currentUser) {
+			// High quality stream is strictly unlocked for active paid VIP members (or admins);
+			// downgrade gracefully to standard so expired VIP playback keeps working seamlessly.
+			resolvedQuality = external.StreamQualityStandard
+		} else if currentUser.Role != domain.RoleAdmin && currentUser.VipExpiresAt != nil {
+			remaining := time.Until(*currentUser.VipExpiresAt)
+			if remaining > 0 && remaining < ttl {
+				if remaining < time.Minute {
+					remaining = time.Minute
+				}
+				ttl = remaining
+			}
+		}
+	}
+
 	extractOpts := external.StreamExtractOptions{
-		Quality:    external.NormalizeStreamQuality(rawQuality),
+		Quality:    resolvedQuality,
 		RequireM4A: req.PreferM4A,
 	}
 

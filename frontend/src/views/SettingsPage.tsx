@@ -32,14 +32,18 @@ import {
   LogOut,
   Chrome,
   Signal,
+  Lock,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import {
+  STREAM_QUALITY_OPTIONS,
   clearVideoStreamFailed,
   getAudioEngineMode,
+  getEffectiveStreamQuality,
   getStreamQuality,
+  hasHighQualityAccess,
   setStreamQuality,
 } from '@/lib/streamConfig';
 import type { StreamQuality } from '@/types';
@@ -103,8 +107,23 @@ export const SettingsPage: React.FC = () => {
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [streamQuality, setStreamQualityState] = useState<StreamQuality>(() => getStreamQuality());
+  const hasHighAccess = hasHighQualityAccess(user, myMembership);
+  const activeQuality: StreamQuality = streamQuality === 'high' && !hasHighAccess ? 'standard' : streamQuality;
+  const activeQualityMeta = STREAM_QUALITY_OPTIONS[activeQuality];
+
+  useEffect(() => {
+    if (isLoading || !isInitialized) return;
+    if (!hasHighAccess && streamQuality === 'high') {
+      const downgraded = setStreamQuality('standard');
+      setStreamQualityState(downgraded);
+    }
+  }, [hasHighAccess, isInitialized, isLoading, streamQuality]);
 
   const handleChangeStreamQuality = (nextQuality: StreamQuality) => {
+    if (nextQuality === 'high' && !hasHighAccess) {
+      toast.error('Chất lượng Cao Nhất (Lên tới 256 kbps) chỉ dành cho hội viên VIP còn hạn.');
+      return;
+    }
     const saved = setStreamQuality(nextQuality);
     setStreamQualityState(saved);
     const pState = usePlayerStore.getState();
@@ -128,11 +147,7 @@ export const SettingsPage: React.FC = () => {
         htmlAudioEngine.stop();
       }
     }
-    toast.success(
-      saved === 'saver'
-        ? 'Đã bật chế độ Tiết kiệm 4G (~48–64 kbps, ~22–30 MB/giờ).'
-        : 'Đã chuyển sang chất lượng Tiêu chuẩn (~128 kbps, ~58 MB/giờ).'
-    );
+    toast.success(STREAM_QUALITY_OPTIONS[saved].toastMessage);
   };
 
   const isVip = myMembership?.isVip || user?.role === 'VIP' || user?.role === 'ADMIN';
@@ -556,40 +571,65 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </div>
               <span
+                data-testid="stream-quality-active-badge"
                 className={`badge-comic text-[9px] font-black uppercase ${
-                  streamQuality === 'saver' ? 'badge-comic-teal' : 'badge-comic-yellow'
+                  activeQuality === 'saver' ? 'badge-comic-teal' : 'badge-comic-yellow'
                 }`}
               >
-                {streamQuality === 'saver' ? 'TIẾT KIỆM 4G (~48-64 KBPS)' : 'TIÊU CHUẨN (~128 KBPS)'}
+                {activeQualityMeta.badgeLabel}
               </span>
             </div>
             <p className="text-xs font-medium text-[var(--ink-secondary)]">
-              Ưu tiên luồng giọng nói bitrate thấp giúp tiết kiệm hơn 60% dung lượng 4G khi nghe truyện dài tập (chỉ ~22–30 MB/giờ).
+              {activeQualityMeta.description}
             </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                data-testid="stream-quality-saver-btn"
-                onClick={() => handleChangeStreamQuality('saver')}
-                className={`btn-comic text-xs py-2.5 px-3 justify-between ${
-                  streamQuality === 'saver' ? 'btn-comic-yellow' : ''
-                }`}
-              >
-                <span className="font-black">Tiết Kiệm 4G (Khuyên dùng)</span>
-                <span className="text-[10px] font-mono opacity-80">~22–30 MB/h</span>
-              </button>
-              <button
-                type="button"
-                data-testid="stream-quality-standard-btn"
-                onClick={() => handleChangeStreamQuality('standard')}
-                className={`btn-comic text-xs py-2.5 px-3 justify-between ${
-                  streamQuality === 'standard' ? 'btn-comic-yellow' : ''
-                }`}
-              >
-                <span className="font-black">Tiêu Chuẩn (Âm thanh cao)</span>
-                <span className="text-[10px] font-mono opacity-80">~58 MB/h</span>
-              </button>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(['saver', 'standard', 'high'] as const).map((tierKey) => {
+                const option = STREAM_QUALITY_OPTIONS[tierKey];
+                const isLockedHigh = tierKey === 'high' && !hasHighAccess;
+                const isSelected = activeQuality === tierKey;
+                return (
+                  <button
+                    key={tierKey}
+                    type="button"
+                    data-testid={`stream-quality-${tierKey}-btn`}
+                    aria-disabled={isLockedHigh || undefined}
+                    onClick={() => handleChangeStreamQuality(tierKey)}
+                    className={`btn-comic text-xs py-2.5 px-3 justify-between ${
+                      isSelected ? 'btn-comic-yellow' : isLockedHigh ? 'opacity-80' : ''
+                    }`}
+                  >
+                    <span className="font-black inline-flex items-center gap-1.5 text-left">
+                      {option.label}
+                      {tierKey === 'high' &&
+                        (isLockedHigh ? (
+                          <Lock className="w-3.5 h-3.5 text-[#E63946] shrink-0" strokeWidth={2.5} />
+                        ) : (
+                          <Crown className="w-3.5 h-3.5 text-[#FF9F1C] shrink-0" strokeWidth={2.5} />
+                        ))}
+                    </span>
+                    <span className="text-[10px] font-mono opacity-80 shrink-0">
+                      {isLockedHigh ? `VIP · ${option.bandwidthHint}` : option.bandwidthHint}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
+            {!hasHighAccess && (
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-1 text-xs text-[var(--ink-secondary)]">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Crown className="w-3.5 h-3.5 text-[#FF9F1C] shrink-0" strokeWidth={2.5} />
+                  Mức Cao Nhất (lên tới 256 kbps, âm thanh không nén gốc) dành riêng cho hội viên VIP còn hạn.
+                </span>
+                <button
+                  type="button"
+                  data-testid="stream-quality-high-upgrade-btn"
+                  onClick={() => navigate('/membership')}
+                  className="btn-comic btn-comic-yellow text-[11px] py-1 px-2.5 font-black shrink-0"
+                >
+                  Nâng cấp VIP
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 3. Account Profile & Wallpaper */}

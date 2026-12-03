@@ -134,10 +134,75 @@ func TestMultiExtractor_ForwardsOptionsAndConfigDefaults(t *testing.T) {
 	if cfg.StreamDefaultQuality != external.StreamQualitySaver {
 		t.Fatalf("expected default StreamDefaultQuality=saver, got %s", cfg.StreamDefaultQuality)
 	}
-	for _, f := range []string{cfg.StreamAudioFormat, cfg.StreamSaverAudioFormat, cfg.StreamSaverM4AFormat} {
+	for _, f := range []string{
+		cfg.StreamAudioFormat,
+		cfg.StreamHighAudioFormat,
+		cfg.StreamHighM4AFormat,
+		cfg.StreamSaverAudioFormat,
+		cfg.StreamSaverM4AFormat,
+	} {
 		if !containsSubstring(f, "protocol!*=m3u8") {
 			t.Fatalf("expected format selector %q to reject m3u8 playlists", f)
 		}
+	}
+
+	if got := (external.StreamExtractOptions{Quality: external.StreamQualityHigh, RequireM4A: true}).CacheVariantKey(); got != "high:m4a" {
+		t.Fatalf("expected high:m4a cache key, got %q", got)
+	}
+	if got := (external.StreamExtractOptions{Quality: external.StreamQualityStandard, RequireM4A: true}).CacheVariantKey(); got != "standard:m4a" {
+		t.Fatalf("expected standard:m4a cache key, got %q", got)
+	}
+	if got := external.NormalizeStreamQuality("HIGH"); got != external.StreamQualityHigh {
+		t.Fatalf("expected HIGH to normalize to high, got %q", got)
+	}
+}
+
+func TestSelectInnertubeAudioFormat_HighQualityAndIOSM4A(t *testing.T) {
+	formatsWith251 := []external.InnertubeAdaptiveFormat{
+		{
+			Itag:          140,
+			URL:           "https://cdn.example/140.m4a",
+			MimeType:      `audio/mp4; codecs="mp4a.40.2"`,
+			Bitrate:       129500,
+			ContentLength: "56000000",
+		},
+		{
+			Itag:          251,
+			URL:           "https://cdn.example/251.webm",
+			MimeType:      `audio/webm; codecs="opus"`,
+			Bitrate:       135000,
+			ContentLength: "58000000",
+		},
+	}
+
+	androidHigh := external.SelectInnertubeAudioFormat(formatsWith251, "vidHi1", "ANDROID", time.Hour, external.StreamExtractOptions{
+		Quality: external.StreamQualityHigh,
+	})
+	if androidHigh == nil || androidHigh.Itag != 251 || androidHigh.MIME != "audio/webm" {
+		t.Fatalf("expected high quality on non-iOS to prefer Opus itag 251, got %+v", androidHigh)
+	}
+
+	iosHigh := external.SelectInnertubeAudioFormat(formatsWith251, "vidHi1", "IOS", time.Hour, external.StreamExtractOptions{
+		Quality:    external.StreamQualityHigh,
+		RequireM4A: true,
+	})
+	if iosHigh == nil || iosHigh.Itag != 140 || iosHigh.MIME != "audio/mp4" {
+		t.Fatalf("expected high quality on iOS (RequireM4A) to stay audio/mp4 itag 140, got %+v", iosHigh)
+	}
+
+	// If Premium 256kbps M4A (itag 141) is present, both Android and iOS pick 256kbps M4A
+	formatsWith141 := append(formatsWith251, external.InnertubeAdaptiveFormat{
+		Itag:          141,
+		URL:           "https://cdn.example/141.m4a",
+		MimeType:      `audio/mp4; codecs="mp4a.40.2"`,
+		Bitrate:       256000,
+		ContentLength: "110000000",
+	})
+	androidPremium := external.SelectInnertubeAudioFormat(formatsWith141, "vidHi2", "ANDROID", time.Hour, external.StreamExtractOptions{
+		Quality: external.StreamQualityHigh,
+	})
+	if androidPremium == nil || androidPremium.Itag != 141 {
+		t.Fatalf("expected 256kbps itag 141 to win high tier when available, got %+v", androidPremium)
 	}
 }
 

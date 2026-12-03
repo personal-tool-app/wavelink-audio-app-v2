@@ -72,7 +72,12 @@ import { resumeAudioContextOnGesture } from '@/lib/backgroundAudioKeeper';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 import { buildAudioSlug, buildPlayerPath, extractAudioIdFromSlug } from '@/lib/slug';
 import { syncDocumentCanonicalUrl } from '@/lib/siteConfig';
-import { getAudioEngineMode, getStreamQuality } from '@/lib/streamConfig';
+import {
+  STREAM_QUALITY_OPTIONS,
+  getAudioEngineMode,
+  getEffectiveStreamQuality,
+  hasHighQualityAccess,
+} from '@/lib/streamConfig';
 import { AudioItem, Episode } from '@/types';
 
 export interface PlayerPageProps {
@@ -1558,9 +1563,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   >
                     <Signal className="w-3.5 h-3.5 text-[#2A9D8F] shrink-0" strokeWidth={2.5} />
                     <span>
-                      {getStreamQuality() === 'saver'
-                        ? 'Direct Audio · Tiết kiệm 4G (~21 MB/h)'
-                        : 'Direct Audio · Tiêu chuẩn (~56 MB/h)'}
+                      {STREAM_QUALITY_OPTIONS[getEffectiveStreamQuality(hasHighQualityAccess(user))].playerBadgeText}
                     </span>
                   </span>
                 )}

@@ -444,3 +444,72 @@ func TestStreamHandlerETagIfNoneMatchAndIfRange(t *testing.T) {
 		t.Fatalf("expected 304 Not Modified, got %d", w4.Code)
 	}
 }
+
+func TestStreamHandlerHighTierScalesChunkAndIsolatesCacheVariant(t *testing.T) {
+	payload := bytes.Repeat([]byte("A"), 3*1024*1024) // 3 MiB
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			http.Error(w, "bad range", http.StatusBadRequest)
+			return
+		}
+		if end >= len(payload) {
+			end = len(payload) - 1
+		}
+		slice := payload[start : end+1]
+		w.Header().Set("Content-Type", "audio/webm")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(slice)))
+		w.WriteHeader(http.StatusPartialContent)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(slice)
+		}
+	}))
+	defer upstream.Close()
+
+	ext := &stubOptionExtractor{
+		fn: func(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, error) {
+			return &external.AudioStreamInfo{
+				VideoID:       videoID,
+				URL:           upstream.URL + "/" + opts.CacheVariantKey(),
+				MIME:          "audio/webm",
+				ContentLength: int64(len(payload)),
+				Itag:          251,
+				ExpiresAt:     time.Now().UTC().Add(time.Hour),
+			}, nil
+		},
+	}
+
+	tokens := stream.NewTokenManager("high-chunk-secret")
+	cache := stream.NewURLCache(ext, time.Hour, 50)
+	limiter := stream.NewConcurrencyLimiter(4)
+	// Production default 1 MiB base chunk
+	h := stream.NewHandler(tokens, cache, limiter, "*", 1*1024*1024)
+
+	tokSaver, _, _ := tokens.GenerateWithOptions("vidChunkHi", 1, 1, "", time.Hour, external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	})
+	tokHigh, _, _ := tokens.GenerateWithOptions("vidChunkHi", 1, 1, "", time.Hour, external.StreamExtractOptions{
+		Quality: external.StreamQualityHigh,
+	})
+
+	reqSaver := httptest.NewRequest(http.MethodHead, "/stream/vidChunkHi?st="+tokSaver, nil)
+	reqSaver.Header.Set("Range", "bytes=0-")
+	wSaver := httptest.NewRecorder()
+	h.ServeHTTP(wSaver, reqSaver)
+	if cr := wSaver.Header().Get("Content-Range"); cr != "bytes 0-1048575/3145728" {
+		t.Fatalf("expected saver open-ended range capped to 1 MiB, got %q", cr)
+	}
+
+	reqHigh := httptest.NewRequest(http.MethodHead, "/stream/vidChunkHi?st="+tokHigh, nil)
+	reqHigh.Header.Set("Range", "bytes=0-")
+	wHigh := httptest.NewRecorder()
+	h.ServeHTTP(wHigh, reqHigh)
+	if cr := wHigh.Header().Get("Content-Range"); cr != "bytes 0-3145727/3145728" {
+		t.Fatalf("expected high open-ended range scaled up to 4 MiB (full 3 MiB), got %q", cr)
+	}
+	if etagHigh := wHigh.Header().Get("ETag"); !strings.Contains(etagHigh, "-high-") {
+		t.Fatalf("expected high ETag variant marker, got %q", etagHigh)
+	}
+}

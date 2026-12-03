@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"audio-app-backend/core/domain"
 	infraDB "audio-app-backend/infra/db"
 	"audio-app-backend/modules/audio"
+	"audio-app-backend/modules/stream"
+	"audio-app-backend/server/middleware"
 
 	"github.com/gin-gonic/gin"
 )
@@ -910,5 +913,126 @@ func TestGetHomeSummary_GroupsUnicodeAuthorsWithoutHavingErrorAndOrdersSeries(t 
 	}
 	if resp.Data.SeriesCandidates[0].ID != items[1].ID && resp.Data.SeriesCandidates[1].ID != items[1].ID {
 		t.Fatalf("expected second part in seriesCandidates")
+	}
+}
+
+func TestCreateStreamToken_HighQualityRequiresActiveVIP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	item := domain.Audio{
+		YoutubeVideoID:       "vipQualVid01",
+		YoutubeURL:           "https://www.youtube.com/watch?v=vipQualVid01",
+		Title:                "VIP High Quality Test Audio",
+		Author:               "Author",
+		TotalDurationSeconds: 3600,
+		Status:               domain.StatusActive,
+	}
+	if err := db.Create(&item).Error; err != nil {
+		t.Fatalf("failed to create audio: %v", err)
+	}
+
+	past := time.Now().UTC().Add(-2 * time.Hour)
+	nearFuture := time.Now().UTC().Add(20 * time.Minute)
+	freeUser := domain.User{Username: "free1", Email: "free1@test.local", PasswordHash: "x", Role: domain.RoleUser, Membership: domain.MembershipFree}
+	expiredVip := domain.User{Username: "expvip1", Email: "expvip1@test.local", PasswordHash: "x", Role: domain.RoleVIP, Membership: domain.MembershipVIP, VipExpiresAt: &past}
+	activeVip := domain.User{Username: "vip1", Email: "vip1@test.local", PasswordHash: "x", Role: domain.RoleVIP, Membership: domain.MembershipVIP, VipExpiresAt: &nearFuture}
+	adminUser := domain.User{Username: "adm1", Email: "adm1@test.local", PasswordHash: "x", Role: domain.RoleAdmin, Membership: domain.MembershipFree}
+	for _, u := range []*domain.User{&freeUser, &expiredVip, &activeVip, &adminUser} {
+		if err := db.Create(u).Error; err != nil {
+			t.Fatalf("failed to create user %s: %v", u.Username, err)
+		}
+	}
+
+	jwtSecret := "test-jwt-secret"
+	tokenMgr := stream.NewTokenManager("test-stream-secret")
+	h := audio.NewHandler(db)
+	h.ConfigureStream(tokenMgr, nil, nil, "", 6*time.Hour)
+	h.SetDefaultStreamQuality("saver")
+
+	r := gin.New()
+	r.Use(middleware.SessionMiddleware(jwtSecret))
+	r.POST("/api/v1/audios/:id/stream-token", h.CreateStreamToken)
+
+	requestStreamToken := func(u *domain.User) (string, string, string) {
+		req := httptest.NewRequest(
+			http.MethodPost,
+			fmt.Sprintf("/api/v1/audios/%d/stream-token", item.ID),
+			strings.NewReader(`{"quality":"high"}`),
+		)
+		req.Header.Set("Content-Type", "application/json")
+		if u != nil {
+			jwtTok, err := middleware.GenerateToken(*u, jwtSecret)
+			if err != nil {
+				t.Fatalf("GenerateToken failed: %v", err)
+			}
+			req.Header.Set("Authorization", "Bearer "+jwtTok)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+		}
+		var resp struct {
+			Success bool `json:"success"`
+			Data    struct {
+				StreamToken string `json:"streamToken"`
+				Quality     string `json:"quality"`
+				ExpiresAt   string `json:"expiresAt"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("invalid json: %v", err)
+		}
+		claims, err := tokenMgr.Verify(resp.Data.StreamToken, item.YoutubeVideoID)
+		if err != nil {
+			t.Fatalf("token verify failed: %v", err)
+		}
+		return resp.Data.Quality, claims.Quality, resp.Data.ExpiresAt
+	}
+
+	// Guest, Free, and Expired VIP must be downgraded from high -> standard
+	for _, tc := range []struct {
+		name string
+		user *domain.User
+	}{
+		{name: "guest", user: nil},
+		{name: "free", user: &freeUser},
+		{name: "expiredVip", user: &expiredVip},
+	} {
+		qResp, qClaim, _ := requestStreamToken(tc.user)
+		if qResp != "standard" || qClaim != "standard" {
+			t.Fatalf("%s: expected downgrade from high to standard, got resp=%q claim=%q", tc.name, qResp, qClaim)
+		}
+	}
+
+	// Active VIP gets high quality and token expiry capped near VipExpiresAt (not full 6h)
+	qRespVip, qClaimVip, expVipStr := requestStreamToken(&activeVip)
+	if qRespVip != "high" || qClaimVip != "high" {
+		t.Fatalf("activeVip: expected high quality, got resp=%q claim=%q", qRespVip, qClaimVip)
+	}
+	parsedExp, err := time.Parse(time.RFC3339, expVipStr)
+	if err != nil {
+		t.Fatalf("invalid expiresAt %q: %v", expVipStr, err)
+	}
+	if time.Until(parsedExp) > 25*time.Minute {
+		t.Fatalf("expected activeVip high token TTL capped near VipExpiresAt (~20m), got %v", time.Until(parsedExp))
+	}
+
+	// Admin gets high quality without VIP expiry cap
+	qRespAdm, qClaimAdm, _ := requestStreamToken(&adminUser)
+	if qRespAdm != "high" || qClaimAdm != "high" {
+		t.Fatalf("admin: expected high quality, got resp=%q claim=%q", qRespAdm, qClaimAdm)
 	}
 }

@@ -178,8 +178,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	effectiveRange := resolveRangeHeader(r, etag)
+	chunkLimit := h.effectiveChunkBytes(extractOpts)
 
-	rangeSpec, err := ParseAndCapRange(effectiveRange, info.ContentLength, h.maxChunkBytes)
+	rangeSpec, err := ParseAndCapRange(effectiveRange, info.ContentLength, chunkLimit)
 	if err != nil {
 		if errors.Is(err, ErrRangeNotSatisfiable) {
 			if info.ContentLength > 0 {
@@ -207,7 +208,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		etag = buildStreamETag(videoID, extractOpts, info)
 		effectiveRange = resolveRangeHeader(r, etag)
-		rangeSpec, err = ParseAndCapRange(effectiveRange, info.ContentLength, h.maxChunkBytes)
+		chunkLimit = h.effectiveChunkBytes(extractOpts)
+		rangeSpec, err = ParseAndCapRange(effectiveRange, info.ContentLength, chunkLimit)
 		if err != nil {
 			http.Error(w, "invalid range after refresh", http.StatusBadRequest)
 			return
@@ -280,6 +282,14 @@ func (h *Handler) doUpstream(ctx context.Context, method, upstreamURL, rangeHead
 		req.Header.Set("Range", rangeHeader)
 	}
 	return h.upstreamClient.Do(req)
+}
+
+func (h *Handler) effectiveChunkBytes(opts external.StreamExtractOptions) int64 {
+	base := h.maxChunkBytes
+	if base >= 64*1024 && external.NormalizeStreamQuality(opts.Quality) == external.StreamQualityHigh && base < 4*1024*1024 {
+		return 4 * 1024 * 1024
+	}
+	return base
 }
 
 func resolveRangeHeader(r *http.Request, etag string) string {

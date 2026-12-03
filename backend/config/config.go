@@ -13,6 +13,8 @@ const (
 	DefaultMySQLDSN  = "root:310306@tcp(127.0.0.1:3306)/audio_app?charset=utf8mb4&parseTime=True&loc=Local"
 
 	DefaultStandardAudioFormat = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
+	DefaultHighAudioFormat     = "bestaudio[protocol^=http][protocol!*=m3u8][format_id!*=-drc][abr>=160]/bestaudio[protocol^=http][protocol!*=m3u8][format_id!*=-drc][acodec^=opus]/bestaudio[protocol^=http][protocol!*=m3u8][format_id!*=-drc]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=opus]/bestaudio[protocol^=http][protocol!*=m3u8]"
+	DefaultHighM4AFormat       = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][format_id!*=-drc]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][format_id!*=-drc]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
 	DefaultSaverAudioFormat    = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=58]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
 	DefaultSaverM4AFormat      = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
 )
@@ -62,6 +64,8 @@ type Config struct {
 	YtDlpPath                  string
 	YtDlpCookiesFile           string
 	StreamAudioFormat          string
+	StreamHighAudioFormat      string
+	StreamHighM4AFormat        string
 	StreamSaverAudioFormat     string
 	StreamSaverM4AFormat       string
 	StreamDefaultQuality       string
@@ -182,9 +186,11 @@ func Load() *Config {
 		YtDlpPath:                  getEnv("YTDLP_PATH", "yt-dlp"),
 		YtDlpCookiesFile:           getEnv("YTDLP_COOKIES_FILE", ""),
 		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", DefaultStandardAudioFormat),
+		StreamHighAudioFormat:      getEnv("STREAM_HIGH_AUDIO_FORMAT", DefaultHighAudioFormat),
+		StreamHighM4AFormat:        getEnv("STREAM_HIGH_M4A_FORMAT", DefaultHighM4AFormat),
 		StreamSaverAudioFormat:     getEnv("STREAM_SAVER_AUDIO_FORMAT", DefaultSaverAudioFormat),
 		StreamSaverM4AFormat:       getEnv("STREAM_SAVER_M4A_FORMAT", DefaultSaverM4AFormat),
-		StreamDefaultQuality:       normalizeQualityEnv(getEnv("STREAM_DEFAULT_QUALITY", "saver")),
+		StreamDefaultQuality:       NormalizeQualityEnv(getEnv("STREAM_DEFAULT_QUALITY", "saver")),
 		StreamBaseURL:              strings.TrimRight(getEnv("STREAM_BASE_URL", ""), "/"),
 		TrustedProxies:             getEnv("TRUSTED_PROXIES", ""),
 	}
@@ -222,11 +228,16 @@ func getEnvInt64(key string, defaultVal int64) int64 {
 	return defaultVal
 }
 
-func normalizeQualityEnv(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "standard") {
+// NormalizeQualityEnv normalizes an arbitrary stream quality string to saver, standard, or high.
+func NormalizeQualityEnv(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "standard":
 		return "standard"
+	case "high":
+		return "high"
+	default:
+		return "saver"
 	}
-	return "saver"
 }
 
 func getEnvBool(key string, defaultVal bool) bool {

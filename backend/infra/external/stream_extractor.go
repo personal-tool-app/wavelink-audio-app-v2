@@ -36,8 +36,11 @@ type AudioStreamInfo struct {
 const (
 	StreamQualitySaver    = "saver"
 	StreamQualityStandard = "standard"
+	StreamQualityHigh     = "high"
 
 	defaultStandardAudioFormat = config.DefaultStandardAudioFormat
+	defaultHighAudioFormat     = config.DefaultHighAudioFormat
+	defaultHighM4AFormat       = config.DefaultHighM4AFormat
 	defaultSaverAudioFormat    = config.DefaultSaverAudioFormat
 	defaultSaverM4AFormat      = config.DefaultSaverM4AFormat
 )
@@ -59,19 +62,16 @@ type StreamExtractOptions struct {
 	RequireM4A bool
 }
 
-// NormalizeStreamQuality normalizes an arbitrary quality value to saver or standard.
+// NormalizeStreamQuality normalizes an arbitrary quality value to saver, standard, or high.
 func NormalizeStreamQuality(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), StreamQualityStandard) {
-		return StreamQualityStandard
-	}
-	return StreamQualitySaver
+	return config.NormalizeQualityEnv(raw)
 }
 
 // CacheVariantKey returns a deterministic cache key suffix for these extraction options.
 func (o StreamExtractOptions) CacheVariantKey() string {
 	q := NormalizeStreamQuality(o.Quality)
-	if q == StreamQualitySaver && o.RequireM4A {
-		return "saver:m4a"
+	if o.RequireM4A {
+		return q + ":m4a"
 	}
 	return q
 }
@@ -177,6 +177,8 @@ type YtDlpExtractor struct {
 	CookiesFile    string
 	JSRuntimes     string
 	Format         string
+	HighFormat     string
+	HighM4AFormat  string
 	SaverFormat    string
 	SaverM4AFormat string
 	DefaultQuality string
@@ -203,6 +205,8 @@ func NewYtDlpExtractor(path, cookiesFile, format string, maxConcurrent int, urlT
 		Path:           path,
 		CookiesFile:    strings.TrimSpace(cookiesFile),
 		Format:         format,
+		HighFormat:     defaultHighAudioFormat,
+		HighM4AFormat:  defaultHighM4AFormat,
 		SaverFormat:    defaultSaverAudioFormat,
 		SaverM4AFormat: defaultSaverM4AFormat,
 		DefaultQuality: StreamQualitySaver,
@@ -212,27 +216,32 @@ func NewYtDlpExtractor(path, cookiesFile, format string, maxConcurrent int, urlT
 	}
 }
 
+func firstNonEmptyFormat(custom, fallback string) string {
+	if trimmed := strings.TrimSpace(custom); trimmed != "" {
+		return trimmed
+	}
+	return fallback
+}
+
 func (e *YtDlpExtractor) formatForOptions(opts StreamExtractOptions) string {
 	q := opts.Quality
 	if strings.TrimSpace(q) == "" {
 		q = e.DefaultQuality
 	}
-	if NormalizeStreamQuality(q) == StreamQualityStandard {
-		if strings.TrimSpace(e.Format) != "" {
-			return e.Format
+	switch NormalizeStreamQuality(q) {
+	case StreamQualityHigh:
+		if opts.RequireM4A {
+			return firstNonEmptyFormat(e.HighM4AFormat, defaultHighM4AFormat)
 		}
-		return defaultStandardAudioFormat
-	}
-	if opts.RequireM4A {
-		if strings.TrimSpace(e.SaverM4AFormat) != "" {
-			return e.SaverM4AFormat
+		return firstNonEmptyFormat(e.HighFormat, defaultHighAudioFormat)
+	case StreamQualityStandard:
+		return firstNonEmptyFormat(e.Format, defaultStandardAudioFormat)
+	default:
+		if opts.RequireM4A {
+			return firstNonEmptyFormat(e.SaverM4AFormat, defaultSaverM4AFormat)
 		}
-		return defaultSaverM4AFormat
+		return firstNonEmptyFormat(e.SaverFormat, defaultSaverAudioFormat)
 	}
-	if strings.TrimSpace(e.SaverFormat) != "" {
-		return e.SaverFormat
-	}
-	return defaultSaverAudioFormat
 }
 
 func (e *YtDlpExtractor) IsAvailable() bool {
@@ -405,6 +414,9 @@ func SelectInnertubeAudioFormat(
 
 	var standardMP4 *AudioStreamInfo
 	var standardAny *AudioStreamInfo
+	var highMP4 *AudioStreamInfo
+	var highAny *AudioStreamInfo
+	highAnyScore := -1
 	var saverMP4 *AudioStreamInfo
 	var saverAny *AudioStreamInfo
 	var saverFallbackMP4 *AudioStreamInfo
@@ -438,6 +450,10 @@ func SelectInnertubeAudioFormat(
 			if standardMP4 == nil || f.Itag == 140 || (standardMP4.Itag != 140 && f.Bitrate > standardMP4.Bitrate) {
 				standardMP4 = candidate
 			}
+			// High M4A (iOS): prefer highest bitrate mp4 audio (e.g. itag 141 256kbps -> 140 128kbps)
+			if highMP4 == nil || f.Bitrate > highMP4.Bitrate {
+				highMP4 = candidate
+			}
 			// Saver MP4: prefer itag 139 (~48kbps HE-AAC) or <= 85kbps MP4
 			if f.Itag == 139 || (f.Bitrate > 0 && f.Bitrate <= 85000) {
 				if saverMP4 == nil || f.Itag == 139 || (saverMP4.Itag != 139 && f.Bitrate < saverMP4.Bitrate) {
@@ -454,6 +470,17 @@ func SelectInnertubeAudioFormat(
 			standardAny = candidate
 		}
 
+		score := f.Bitrate
+		if f.Bitrate >= 175000 {
+			score += 100000
+		} else if mime == "audio/webm" && f.Bitrate >= 110000 {
+			score += 30000
+		}
+		if highAny == nil || score > highAnyScore {
+			highAny = candidate
+			highAnyScore = score
+		}
+
 		if f.Bitrate >= 32000 && f.Bitrate <= 85000 {
 			if saverAny == nil || f.Bitrate < saverAny.Bitrate {
 				saverAny = candidate
@@ -463,6 +490,22 @@ func SelectInnertubeAudioFormat(
 		if lowestAny == nil || (f.Bitrate >= 32000 && (lowestAny.Bitrate < 32000 || f.Bitrate < lowestAny.Bitrate)) {
 			lowestAny = candidate
 		}
+	}
+
+	if quality == StreamQualityHigh {
+		if opts.RequireM4A {
+			if highMP4 != nil {
+				return highMP4
+			}
+			if standardMP4 != nil {
+				return standardMP4
+			}
+			return highAny
+		}
+		if highAny != nil {
+			return highAny
+		}
+		return standardAny
 	}
 
 	if quality == StreamQualityStandard {
@@ -643,6 +686,12 @@ func NewDefaultStreamExtractor(cfg *config.Config) StreamExtractor {
 		ttl = 210 * time.Minute
 	}
 	ytdlp := NewYtDlpExtractor(cfg.YtDlpPath, cfg.YtDlpCookiesFile, cfg.StreamAudioFormat, cfg.StreamMaxConcurrentExtract, ttl)
+	if strings.TrimSpace(cfg.StreamHighAudioFormat) != "" {
+		ytdlp.HighFormat = strings.TrimSpace(cfg.StreamHighAudioFormat)
+	}
+	if strings.TrimSpace(cfg.StreamHighM4AFormat) != "" {
+		ytdlp.HighM4AFormat = strings.TrimSpace(cfg.StreamHighM4AFormat)
+	}
 	if strings.TrimSpace(cfg.StreamSaverAudioFormat) != "" {
 		ytdlp.SaverFormat = strings.TrimSpace(cfg.StreamSaverAudioFormat)
 	}

@@ -1,25 +1,74 @@
 import { API_BASE } from '@/lib/axiosClient';
 import { getBuildEnvValue, getWindowRuntimeEnv } from '@/lib/runtimeEnv';
-import type { StreamQuality } from '@/types';
+import type { MyMembership, StreamQuality, User } from '@/types';
 
 export type AudioEngineMode = 'stream' | 'youtube';
 
 export const STREAM_QUALITY_STORAGE_KEY = 'wavelink_stream_quality';
 
+export interface StreamQualityOptionMeta {
+  label: string;
+  shortLabel: string;
+  badgeLabel: string;
+  playerBadgeText: string;
+  bandwidthHint: string;
+  description: string;
+  toastMessage: string;
+  requiresVip?: boolean;
+}
+
+export const STREAM_QUALITY_OPTIONS: Record<StreamQuality, StreamQualityOptionMeta> = {
+  saver: {
+    label: 'Tiết Kiệm 4G (Khuyên dùng)',
+    shortLabel: 'Tiết Kiệm 4G',
+    badgeLabel: 'TIẾT KIỆM 4G (~48-61 KBPS)',
+    playerBadgeText: 'Direct Audio · Tiết kiệm 4G (~21 MB/h)',
+    bandwidthHint: '~21–26 MB/h',
+    description:
+      'Ưu tiên luồng giọng nói bitrate thấp giúp tiết kiệm hơn 60% dung lượng 4G khi nghe truyện dài tập (~21–26 MB/giờ).',
+    toastMessage: 'Đã bật chế độ Tiết kiệm 4G (~48–61 kbps, ~21–26 MB/giờ).',
+  },
+  standard: {
+    label: 'Tiêu Chuẩn (Âm thanh rõ)',
+    shortLabel: 'Tiêu Chuẩn',
+    badgeLabel: 'TIÊU CHUẨN (~128 KBPS)',
+    playerBadgeText: 'Direct Audio · Tiêu chuẩn (~56 MB/h)',
+    bandwidthHint: '~56 MB/h',
+    description:
+      'Cân bằng tốt giữa độ trong của giọng đọc, nhạc nền và lưu lượng mạng (M4A/AAC ~128 kbps, ~56 MB/giờ).',
+    toastMessage: 'Đã chuyển sang chất lượng Tiêu chuẩn (~128 kbps, ~56 MB/giờ).',
+  },
+  high: {
+    label: 'Chất Lượng Cao Nhất (Opus HD)',
+    shortLabel: 'Cao Nhất (VIP)',
+    badgeLabel: 'CAO NHẤT VIP (~160-256 KBPS)',
+    playerBadgeText: 'Direct Audio · Cao nhất (VIP ~55–115 MB/h)',
+    bandwidthHint: '~55–115 MB/h',
+    description:
+      'Ưu tiên luồng bitrate gốc cao nhất (Opus 48 kHz không nén DRC, lên tới 256 kbps khi nguồn YouTube hỗ trợ). Chỉ dành cho hội viên VIP còn hạn.',
+    toastMessage: 'Đã bật chất lượng Cao Nhất (Opus 48 kHz / tới 256 kbps theo nguồn YouTube).',
+    requiresVip: true,
+  },
+};
+
+export function normalizeStreamQuality(raw?: string | null): StreamQuality {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === 'standard') return 'standard';
+  if (clean === 'high') return 'high';
+  return 'saver';
+}
+
 export function getStreamQuality(): StreamQuality {
   if (typeof localStorage !== 'undefined') {
     try {
-      const saved = localStorage.getItem(STREAM_QUALITY_STORAGE_KEY);
-      if (saved === 'standard') {
-        return 'standard';
-      }
+      return normalizeStreamQuality(localStorage.getItem(STREAM_QUALITY_STORAGE_KEY));
     } catch {}
   }
   return 'saver';
 }
 
 export function setStreamQuality(quality: StreamQuality): StreamQuality {
-  const normalized: StreamQuality = quality === 'standard' ? 'standard' : 'saver';
+  const normalized = normalizeStreamQuality(quality);
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(STREAM_QUALITY_STORAGE_KEY, normalized);
@@ -34,6 +83,47 @@ export function setStreamQuality(quality: StreamQuality): StreamQuality {
     } catch {}
   }
   return normalized;
+}
+
+/**
+ * Checks whether the current account holds an active paid VIP membership (or ADMIN role)
+ * within its validity window. Matches backend logic.IsActiveVIPOrAdmin.
+ */
+export function hasHighQualityAccess(
+  user?: Pick<User, 'role' | 'membership' | 'vipExpiresAt' | 'isGuest'> | null,
+  myMembership?: Pick<MyMembership, 'isVip' | 'role' | 'vipExpiresAt'> | null
+): boolean {
+  if (user?.isGuest) {
+    return false;
+  }
+  const nowMs = Date.now();
+  if (user?.role === 'ADMIN' || myMembership?.role === 'ADMIN') {
+    return true;
+  }
+  if (myMembership) {
+    if (!myMembership.isVip) return false;
+    if (myMembership.vipExpiresAt) {
+      const exp = Date.parse(myMembership.vipExpiresAt);
+      if (Number.isFinite(exp) && exp <= nowMs) return false;
+    }
+    return true;
+  }
+  if (!user) return false;
+  const hasVipFlag = user.role === 'VIP' || user.membership === 'VIP';
+  if (!hasVipFlag) return false;
+  if (user.vipExpiresAt) {
+    const exp = Date.parse(user.vipExpiresAt);
+    if (Number.isFinite(exp) && exp <= nowMs) return false;
+  }
+  return true;
+}
+
+export function getEffectiveStreamQuality(canUseHigh: boolean): StreamQuality {
+  const configured = getStreamQuality();
+  if (configured === 'high' && !canUseHigh) {
+    return 'standard';
+  }
+  return configured;
 }
 
 /**

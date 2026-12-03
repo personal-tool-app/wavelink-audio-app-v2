@@ -1,4 +1,5 @@
-import { AudioItem, Episode } from '@/types';
+import { AudioItem, Episode, StreamQuality } from '@/types';
+import { getStreamQuality, normalizeStreamQuality } from '@/lib/streamConfig';
 import { formatTime } from '@/lib/utils';
 
 export const LOCAL_PROGRESS_PREFIX = 'wavelink_progress_';
@@ -43,7 +44,7 @@ export interface CachedStreamUrlEntry {
   streamUrl: string;
   savedAt: number;
   expiresAt?: number;
-  quality?: 'saver' | 'standard';
+  quality?: StreamQuality;
 }
 
 export interface LocalEpisodeProgressEntry {
@@ -454,22 +455,11 @@ export function clearLastPlaybackSession(): void {
   } catch {}
 }
 
-function readConfiguredStreamQuality(): 'saver' | 'standard' {
-  if (typeof localStorage !== 'undefined') {
-    try {
-      if (localStorage.getItem('wavelink_stream_quality') === 'standard') {
-        return 'standard';
-      }
-    } catch {}
-  }
-  return 'saver';
-}
-
 export function saveCachedStreamUrl(
   videoId: string,
   streamUrl: string,
   expiresAtMs?: number,
-  quality?: 'saver' | 'standard'
+  quality?: StreamQuality
 ): void {
   if (typeof localStorage === 'undefined' || !videoId || !streamUrl) return;
   try {
@@ -477,7 +467,7 @@ export function saveCachedStreamUrl(
       videoId,
       streamUrl,
       savedAt: Date.now(),
-      quality: quality || readConfiguredStreamQuality(),
+      quality: quality ? normalizeStreamQuality(quality) : getStreamQuality(),
       ...(typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs)
         ? { expiresAt: expiresAtMs }
         : {}),
@@ -499,8 +489,8 @@ export function readCachedStreamUrl(
       localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
       return null;
     }
-    const activeQuality = readConfiguredStreamQuality();
-    if (parsed.quality && parsed.quality !== activeQuality) {
+    const activeQuality = getStreamQuality();
+    if (parsed.quality && normalizeStreamQuality(parsed.quality) !== activeQuality) {
       localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
       return null;
     }
