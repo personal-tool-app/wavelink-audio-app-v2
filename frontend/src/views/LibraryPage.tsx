@@ -11,8 +11,10 @@ import {
   Play,
   Pause,
   RefreshCw,
+  Layers,
 } from 'lucide-react';
 import { useAudios, useToggleFavorite } from '@/hooks/useAudio';
+import { useSeriesList } from '@/hooks/useSeries';
 import { useCategories } from '@/hooks/useCategories';
 import { useTags } from '@/hooks/useTags';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -147,6 +149,18 @@ export const LibraryPage: React.FC = () => {
   );
 
   const { data: audios = [], isLoading } = useAudios(libraryFilter);
+  const shouldFetchSeries =
+    (activeStatus === 'all' || isViewingMyStories) && !urlUserId;
+  const { data: seriesResp } = useSeriesList(
+    {
+      search: searchQuery || undefined,
+      categoryId: activeCategory || undefined,
+      my: isViewingMyStories || undefined,
+      limit: 12,
+    },
+    shouldFetchSeries
+  );
+  const matchingSeries = shouldFetchSeries ? seriesResp?.items || [] : [];
 
   const filterScopeKey = `${searchQuery}|${activeCategory ?? ''}|${activeStatus}|${urlUserId}`;
   const lastKnownMetaRef = useRef<{ scopeKey: string; meta: AudioListPaginationMeta } | null>(null);
@@ -519,12 +533,52 @@ export const LibraryPage: React.FC = () => {
         )}
       </div>
 
+      {/* 4b. Matching Series Shelf */}
+      {matchingSeries.length > 0 && (
+        <section className="flex flex-col gap-2.5">
+          <div className="flex items-center gap-1.5">
+            <Layers className="w-4 h-4 text-[#8338EC]" strokeWidth={2.5} />
+            <h2 className="font-comic font-extrabold text-xs uppercase text-[var(--ink-primary)] tracking-tight">
+              Bộ Truyện ({matchingSeries.length})
+            </h2>
+          </div>
+          <div className="flex overflow-x-auto gap-3 pb-1.5 no-scrollbar flex-nowrap">
+            {matchingSeries.map((s) => (
+              <Link
+                key={`lib-series-${s.id}`}
+                to={`/series/${s.id}`}
+                className="w-60 shrink-0 card-comic p-2.5 flex items-center gap-2.5 hover:bg-[var(--surface-accent-soft)] transition-colors group"
+              >
+                <img
+                  src={getOptimizedThumbnailUrl(s.thumbnailUrl || '/wavelink-icon.png', 'card')}
+                  alt={s.title}
+                  className="w-12 h-16 rounded-lg object-cover border border-[var(--border-ink)] shrink-0"
+                />
+                <div className="min-w-0 flex-1 flex flex-col gap-1">
+                  <span className="font-extrabold text-xs text-[var(--ink-primary)] line-clamp-2 group-hover:text-[#3A86FF]">
+                    {s.title}
+                  </span>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1.5">
+                      {s.totalParts} PHẦN
+                    </span>
+                    <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 text-[#111113]">
+                      {s.totalEpisodes} TẬP
+                    </span>
+                  </div>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* 5. Audio Cards Container */}
       {showSkeletonFallback ? (
         <LibraryListSkeleton />
       ) : isLoading && uniqueAudios.length === 0 ? (
         <div className="min-h-[320px]" />
-      ) : uniqueAudios.length === 0 ? (
+      ) : uniqueAudios.length === 0 && matchingSeries.length === 0 ? (
         <EmptyState
           title="Không tìm thấy Audio phù hợp"
           description="Hãy thử đổi từ khóa tìm kiếm hoặc chọn danh mục thể loại khác."

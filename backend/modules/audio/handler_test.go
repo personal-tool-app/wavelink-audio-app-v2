@@ -1036,3 +1036,73 @@ func TestCreateStreamToken_HighQualityRequiresActiveVIP(t *testing.T) {
 		t.Fatalf("admin: expected high quality, got resp=%q claim=%q", qRespAdm, qClaimAdm)
 	}
 }
+
+func TestGetHomeSummary_IncludesSeriesListWithViewCountAndExcludesGroupedAudios(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate: %v", err)
+	}
+
+	u1 := domain.User{Username: "u1", Email: "u1@test.local", Role: domain.RoleUser}
+	u2 := domain.User{Username: "u2", Email: "u2@test.local", Role: domain.RoleUser}
+	db.Create(&u1)
+	db.Create(&u2)
+	cat := domain.Category{Name: "Tiên Hiệp", Slug: "tien-hiep"}
+	db.Create(&cat)
+
+	a1 := domain.Audio{YoutubeVideoID: "serHomeVid1", YoutubeURL: "https://youtube.com/watch?v=serHomeVid1", Title: "Bộ A Tập 1", Author: "Kênh A", TotalDurationSeconds: 7200, CategoryID: cat.ID, Status: domain.StatusActive}
+	a2 := domain.Audio{YoutubeVideoID: "serHomeVid2", YoutubeURL: "https://youtube.com/watch?v=serHomeVid2", Title: "Bộ A Tập 2", Author: "Kênh A", TotalDurationSeconds: 10800, CategoryID: cat.ID, Status: domain.StatusActive}
+	db.Create(&a1)
+	db.Create(&a2)
+	ep1 := domain.Episode{AudioID: a1.ID, EpisodeNumber: 1, Title: "Tập 1", StartSeconds: 0, EndSeconds: 7200, DurationSeconds: 7200}
+	ep2 := domain.Episode{AudioID: a2.ID, EpisodeNumber: 1, Title: "Tập 1", StartSeconds: 0, EndSeconds: 10800, DurationSeconds: 10800}
+	db.Create(&ep1)
+	db.Create(&ep2)
+
+	ser := domain.Series{Title: "Bộ Truyện A", Slug: "bo-truyen-a", CategoryID: cat.ID, Status: domain.StatusActive, CreatedBy: u1.ID}
+	db.Create(&ser)
+	db.Create(&domain.SeriesItem{SeriesID: ser.ID, AudioID: a1.ID, SortOrder: 1})
+	db.Create(&domain.SeriesItem{SeriesID: ser.ID, AudioID: a2.ID, SortOrder: 2})
+
+	// u1 listened >=15% on both a1 and a2 (counts as 1 unique viewer), u2 listened >=15% on a1 (counts as 2nd unique viewer)
+	db.Create(&domain.ListeningProgress{UserID: u1.ID, AudioID: a1.ID, EpisodeID: ep1.ID, ProgressPercent: 50})
+	db.Create(&domain.ListeningProgress{UserID: u1.ID, AudioID: a2.ID, EpisodeID: ep2.ID, ProgressPercent: 30})
+	db.Create(&domain.ListeningProgress{UserID: u2.ID, AudioID: a1.ID, EpisodeID: ep1.ID, ProgressPercent: 20})
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var env struct {
+		Data audio.HomeSummaryResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if len(env.Data.TopPopular) != 0 || len(env.Data.MarathonPicks) != 0 {
+		t.Fatalf("expected grouped audios excluded from standalone topPopular/marathonPicks, got top=%d marathon=%d", len(env.Data.TopPopular), len(env.Data.MarathonPicks))
+	}
+	if len(env.Data.SeriesList) != 1 {
+		t.Fatalf("expected 1 series in seriesList, got %d", len(env.Data.SeriesList))
+	}
+	got := env.Data.SeriesList[0]
+	if got.TotalParts != 2 || got.TotalEpisodes != 2 || got.TotalDurationSeconds != 18000 || got.ViewCount != 2 {
+		t.Fatalf("unexpected seriesList stats: %+v", got)
+	}
+}

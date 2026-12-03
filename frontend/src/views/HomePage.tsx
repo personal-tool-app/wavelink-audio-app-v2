@@ -43,8 +43,9 @@ import { formatTime, getOptimizedThumbnailUrl, handleImageFallback } from '@/lib
 import { resolveAudioPlaybackContext, formatEpisodeListTitle } from '@/lib/playbackContext';
 import { readLocalProgressSnapshot } from '@/lib/progressSnapshot';
 import { getAudioListMeta } from '@/services/audioService';
+import { api } from '@/services/api';
 import { groupAudiosIntoSeries, groupTopAuthors } from '@/lib/seriesGrouping';
-import { AudioItem, Category, SystemStats } from '@/types';
+import { AudioItem, Category, Series, SystemStats } from '@/types';
 
 const HERO_SWIPE_THRESHOLD_PX = 40;
 const HERO_DRAG_ACTIVATE_PX = 10;
@@ -308,6 +309,154 @@ const HeroSlideCard: React.FC<HeroSlideCardProps> = React.memo(
 );
 HeroSlideCard.displayName = 'HeroSlideCard';
 
+type HomeFeedEntry =
+  | { kind: 'series'; series: Series }
+  | { kind: 'audio'; audio: AudioItem };
+
+const HeroSeriesSlideCard: React.FC<{
+  series: Series;
+  idx: number;
+  currentSeries: Series | null;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  playSeries: (series: Series) => void;
+  togglePlay: () => void;
+}> = React.memo(({ series, idx, currentSeries, isPlaying, isBuffering, playSeries, togglePlay }) => {
+  const [loadingSeriesPlay, setLoadingSeriesPlay] = useState(false);
+  const isThisLoaded = Boolean(currentSeries && currentSeries.id === series.id);
+  const isThisPlaying = isThisLoaded && isPlaying;
+  const isThisBuffering = (isThisLoaded && isBuffering) || loadingSeriesPlay;
+
+  const handlePlay = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isThisLoaded) {
+      togglePlay();
+      return;
+    }
+    htmlAudioEngine.primeUserGesture();
+    setLoadingSeriesPlay(true);
+    try {
+      const detail = await api.series.getSeriesById(series.id);
+      if (detail && detail.items && detail.items.length > 0) {
+        playSeries(detail);
+      } else {
+        toast.info('Bộ truyện chưa có tập phát khả dụng');
+      }
+    } catch {
+      toast.error('Không thể tải bộ truyện để phát');
+    } finally {
+      setLoadingSeriesPlay(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid={`hero-slide-${idx}`}
+      className="w-full shrink-0 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0"
+    >
+      <Link
+        to={`/series/${series.id}`}
+        draggable={false}
+        className="relative block w-full aspect-[16/9] sm:aspect-[21/9] rounded-xl border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113] shadow-comic-sm cursor-pointer group"
+        aria-label={`Nghe bộ ${series.title}`}
+      >
+        <img
+          src={getOptimizedThumbnailUrl(series.thumbnailUrl || '/wavelink-icon.png', 'hero')}
+          alt={series.title}
+          width={1280}
+          height={720}
+          draggable={false}
+          loading={idx === 0 ? 'eager' : 'lazy'}
+          decoding={idx === 0 ? 'sync' : 'async'}
+          onError={(e) => handleImageFallback(e, series.thumbnailUrl || '/wavelink-icon.png')}
+          {...(idx === 0 ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
+          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+        />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+
+        <span
+          className={`absolute top-2 left-2 badge-comic ${
+            idx === 0 ? 'badge-comic-yellow' : idx === 1 ? 'badge-comic-blue' : 'badge-comic-red'
+          } text-[10px] py-0.5 px-2 font-black`}
+        >
+          TOP #{idx + 1} · BỘ TRUYỆN
+        </span>
+
+        <div className="absolute top-2 right-2 flex items-center gap-1.5">
+          <span className="badge-comic badge-comic-purple text-[9px] py-0.5 px-2 font-bold flex items-center gap-1">
+            <Eye className="w-2.5 h-2.5" strokeWidth={2.5} />
+            {(series.viewCount || 0).toLocaleString()} lượt nghe
+          </span>
+          {series.isVipOnly && (
+            <span className="badge-comic badge-comic-red text-[9px] py-0.5 px-2 font-bold">VIP</span>
+          )}
+        </div>
+
+        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2">
+          <span className="badge-comic badge-comic-blue text-[9px] py-0.5 px-2 font-bold">
+            {series.categoryName || 'Chung'}
+          </span>
+          <span className="badge-comic badge-comic-white text-[9px] py-0.5 px-2 font-black">
+            {series.totalParts} PHẦN · {series.totalEpisodes} TẬP
+          </span>
+        </div>
+      </Link>
+
+      <div className="flex flex-col gap-1.5 min-w-0">
+        <Link to={`/series/${series.id}`} draggable={false} className="group">
+          <h3 className="font-extrabold text-sm sm:text-base text-[var(--ink-primary)] line-clamp-2 group-hover:text-[#3A86FF] transition-colors leading-snug">
+            {series.title}
+          </h3>
+        </Link>
+
+        <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+          <span className="font-semibold truncate">
+            Tác giả: {series.author || 'Đang cập nhật'}
+          </span>
+          <span className="font-mono font-extrabold text-[var(--ink-primary)] shrink-0">
+            {series.formattedDuration || formatTime(series.totalDurationSeconds || 0)}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-[var(--border-ink)]/30">
+        <Link
+          to={`/series/${series.id}`}
+          draggable={false}
+          aria-label={`Danh sách tập - ${series.title}`}
+          className="btn-comic text-xs h-9 px-3 whitespace-nowrap"
+        >
+          <ListMusic className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+          <span>Danh sách tập</span>
+        </Link>
+        <button
+          type="button"
+          onClick={handlePlay}
+          aria-busy={Boolean(isThisBuffering)}
+          className={`btn-comic ${
+            isThisPlaying ? 'btn-comic-yellow' : 'btn-comic-primary'
+          } text-xs h-9 px-4 font-black whitespace-nowrap`}
+        >
+          {isThisBuffering ? (
+            <PlaybackSpinner
+              size={16}
+              thickness={2.5}
+              color="#111113"
+              trackColor="rgba(17, 17, 19, 0.2)"
+            />
+          ) : isThisPlaying ? (
+            <Pause className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
+          ) : (
+            <Play className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
+          )}
+          <span>{isThisBuffering ? 'Đang tải...' : isThisPlaying ? 'Tạm Dừng' : 'Nghe Ngay'}</span>
+        </button>
+      </div>
+    </div>
+  );
+});
+HeroSeriesSlideCard.displayName = 'HeroSeriesSlideCard';
+
 export const HomePage: React.FC<HomePageProps> = ({
   initialAudios,
   initialCatalogAudios,
@@ -319,24 +468,28 @@ export const HomePage: React.FC<HomePageProps> = ({
   const {
     currentAudio: playingAudio,
     currentEpisode: playingEpisode,
+    currentSeries: playingSeries,
     duration: playerDuration,
     isPlaying,
     isBuffering,
     playbackError,
     playbackStatus,
     play,
+    playSeries,
     togglePlay,
     retryPlayback,
   } = usePlayerStore(
     useShallow((s) => ({
       currentAudio: s.currentAudio,
       currentEpisode: s.currentEpisode,
+      currentSeries: s.currentSeries,
       duration: s.duration,
       isPlaying: s.isPlaying,
       isBuffering: s.isBuffering,
       playbackError: s.playbackError,
       playbackStatus: s.playbackStatus,
       play: s.play,
+      playSeries: s.playSeries,
       togglePlay: s.togglePlay,
       retryPlayback: s.retryPlayback,
     }))
@@ -439,8 +592,10 @@ export const HomePage: React.FC<HomePageProps> = ({
     return map;
   }, [history]);
 
-  // Top 3 phổ biến nhất: gộp homeSummary + danh sách live hiện có, luôn sắp xếp theo lượt xem cao nhất
-  const top3Audios = useMemo(() => {
+  // Top 3 phổ biến nhất: gộp cả Bộ truyện (Series) + Audio lẻ chưa gom bộ, luôn sắp xếp theo lượt xem cao nhất
+  const dbSeriesList = useMemo(() => homeSummary?.seriesList || [], [homeSummary?.seriesList]);
+
+  const top3Entries = useMemo<HomeFeedEntry[]>(() => {
     const mergedById = new Map<string, AudioItem>();
     for (const item of homeSummary?.topPopular || []) {
       mergedById.set(String(item.id), item);
@@ -459,32 +614,47 @@ export const HomePage: React.FC<HomePageProps> = ({
         });
       }
     }
-    const candidates = [...mergedById.values()];
+
+    const candidates: Array<HomeFeedEntry & { views: number; dur: number; numId: number }> = [];
+    for (const series of dbSeriesList) {
+      candidates.push({
+        kind: 'series',
+        series,
+        views: series.viewCount || 0,
+        dur: series.totalDurationSeconds || 0,
+        numId: Number(series.id) || 0,
+      });
+    }
+    for (const audio of mergedById.values()) {
+      candidates.push({
+        kind: 'audio',
+        audio,
+        views: audio.viewCount || 0,
+        dur: audio.totalDurationSeconds || 0,
+        numId: Number(audio.id) || 0,
+      });
+    }
     if (candidates.length === 0) return [];
     return candidates
-      .sort(
-        (a, b) =>
-          (b.viewCount || 0) - (a.viewCount || 0) ||
-          (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0) ||
-          Number(b.id) - Number(a.id)
-      )
-      .slice(0, 3);
-  }, [homeSummary?.topPopular, audios]);
+      .sort((a, b) => b.views - a.views || b.dur - a.dur || b.numId - a.numId)
+      .slice(0, 3)
+      .map((c) => (c.kind === 'series' ? { kind: 'series', series: c.series } : { kind: 'audio', audio: c.audio }));
+  }, [homeSummary?.topPopular, audios, dbSeriesList]);
 
   useEffect(() => {
-    if (heroIndex >= top3Audios.length && top3Audios.length > 0) {
+    if (heroIndex >= top3Entries.length && top3Entries.length > 0) {
       setHeroIndex(0);
     }
-  }, [top3Audios.length, heroIndex]);
+  }, [top3Entries.length, heroIndex]);
 
   useEffect(() => {
-    if (top3Audios.length <= 1 || isHovered || isDraggingHero) return;
+    if (top3Entries.length <= 1 || isHovered || isDraggingHero) return;
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      setHeroIndex((prev) => (prev + 1) % top3Audios.length);
+      setHeroIndex((prev) => (prev + 1) % top3Entries.length);
     }, 5000);
     return () => clearInterval(interval);
-  }, [top3Audios.length, isHovered, isDraggingHero]);
+  }, [top3Entries.length, isHovered, isDraggingHero]);
 
   const resetHeroSwipe = () => {
     heroSwipeRef.current = {
@@ -501,12 +671,12 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   const finishHeroSwipe = (deltaX: number) => {
     const didSwipe = heroSwipeRef.current.lockedAxis === 'x' && Math.abs(deltaX) >= HERO_SWIPE_THRESHOLD_PX;
-    if (didSwipe && top3Audios.length > 1) {
+    if (didSwipe && top3Entries.length > 1) {
       suppressHeroClickRef.current = true;
       if (deltaX < 0) {
-        setHeroIndex((prev) => (prev + 1) % top3Audios.length);
+        setHeroIndex((prev) => (prev + 1) % top3Entries.length);
       } else {
-        setHeroIndex((prev) => (prev - 1 + top3Audios.length) % top3Audios.length);
+        setHeroIndex((prev) => (prev - 1 + top3Entries.length) % top3Entries.length);
       }
       setTimeout(() => {
         suppressHeroClickRef.current = false;
@@ -516,7 +686,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handleHeroPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (top3Audios.length <= 1) return;
+    if (top3Entries.length <= 1) return;
     if (e.pointerType === 'mouse' && typeof e.button === 'number' && e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button')) return;
@@ -561,7 +731,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   };
 
   const handleHeroTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (top3Audios.length <= 1 || e.touches.length !== 1) return;
+    if (top3Entries.length <= 1 || e.touches.length !== 1) return;
     if (heroSwipeRef.current.active && heroSwipeRef.current.source === 'pointer') return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button')) return;
@@ -605,18 +775,44 @@ export const HomePage: React.FC<HomePageProps> = ({
     finishHeroSwipe((touch?.clientX ?? state.startX) - state.startX);
   };
 
-  const displayAudios = useMemo(() => {
-    let list = [...audios];
-    if (selectedCategory !== null) {
-      list = list.filter((a) => a.categoryId === selectedCategory);
+  // Hợp nhất Series và Audio lẻ vào lưới chính (lọc thể loại + sắp xếp Mới nhất / Phổ biến)
+  const displayEntries = useMemo<HomeFeedEntry[]>(() => {
+    const entries: Array<HomeFeedEntry & { views: number; ts: number; numId: number }> = [];
+
+    for (const s of dbSeriesList) {
+      if (selectedCategory !== null && s.categoryId !== selectedCategory) continue;
+      const parsedTs = Date.parse(s.updatedAt || s.createdAt || '');
+      entries.push({
+        kind: 'series',
+        series: s,
+        views: s.viewCount || 0,
+        ts: Number.isFinite(parsedTs) ? parsedTs : Number(s.id) || 0,
+        numId: Number(s.id) || 0,
+      });
     }
+
+    for (const a of audios) {
+      if (selectedCategory !== null && a.categoryId !== selectedCategory) continue;
+      const parsedTs = Date.parse(a.updatedAt || a.createdAt || '');
+      entries.push({
+        kind: 'audio',
+        audio: a,
+        views: a.viewCount || 0,
+        ts: Number.isFinite(parsedTs) ? parsedTs : Number(a.id) || 0,
+        numId: Number(a.id) || 0,
+      });
+    }
+
     if (homeTab === 'popular') {
-      list.sort((a, b) => (b.viewCount || 0) - (a.viewCount || 0));
+      entries.sort((a, b) => b.views - a.views || b.numId - a.numId);
     } else {
-      list.sort((a, b) => Number(b.id) - Number(a.id));
+      entries.sort((a, b) => b.ts - a.ts || b.numId - a.numId);
     }
-    return list;
-  }, [audios, selectedCategory, homeTab]);
+
+    return entries.map((e) =>
+      e.kind === 'series' ? { kind: 'series', series: e.series } : { kind: 'audio', audio: e.audio }
+    );
+  }, [dbSeriesList, audios, selectedCategory, homeTab]);
 
   const audiosMeta = getAudioListMeta(audios, homeAudiosFilter, user?.id);
   const totalAvailableAudios =
@@ -679,8 +875,8 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   };
 
-  // Cày Xuyên Đêm: lấy danh sách truyện có tổng thời lượng dài nhất trên toàn hệ thống, sắp xếp giảm dần theo thời gian
-  const marathonPicks = useMemo(() => {
+  // Cày Xuyên Đêm: gộp cả Bộ truyện (Series) dài và Audio lẻ có tổng thời lượng dài nhất, sắp xếp giảm dần theo thời gian
+  const marathonEntries = useMemo<HomeFeedEntry[]>(() => {
     const mergedById = new Map<string, AudioItem>();
     for (const item of homeSummary?.marathonPicks || []) {
       mergedById.set(String(item.id), item);
@@ -690,15 +886,34 @@ export const HomePage: React.FC<HomePageProps> = ({
         mergedById.set(String(item.id), item);
       }
     }
-    return [...mergedById.values()]
-      .filter((a) => (a.totalDurationSeconds || 0) > 0)
-      .sort(
-        (a, b) =>
-          (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0) ||
-          (b.viewCount || 0) - (a.viewCount || 0)
-      )
-      .slice(0, 20);
-  }, [homeSummary?.marathonPicks, audios]);
+
+    const candidates: Array<HomeFeedEntry & { dur: number; views: number }> = [];
+    for (const s of dbSeriesList) {
+      if ((s.totalDurationSeconds || 0) > 0) {
+        candidates.push({
+          kind: 'series',
+          series: s,
+          dur: s.totalDurationSeconds || 0,
+          views: s.viewCount || 0,
+        });
+      }
+    }
+    for (const a of mergedById.values()) {
+      if ((a.totalDurationSeconds || 0) > 0) {
+        candidates.push({
+          kind: 'audio',
+          audio: a,
+          dur: a.totalDurationSeconds || 0,
+          views: a.viewCount || 0,
+        });
+      }
+    }
+
+    return candidates
+      .sort((a, b) => b.dur - a.dur || b.views - a.views)
+      .slice(0, 20)
+      .map((c) => (c.kind === 'series' ? { kind: 'series', series: c.series } : { kind: 'audio', audio: c.audio }));
+  }, [homeSummary?.marathonPicks, audios, dbSeriesList]);
 
   // Tổng hợp Tag phổ biến từ hook tags + tags thực tế gắn trong danh sách truyện
   const discoveryTags = useMemo(() => {
@@ -723,7 +938,8 @@ export const HomePage: React.FC<HomePageProps> = ({
     [homeSummary?.topAuthors, audios]
   );
 
-  const isWaitingForInitialData = audios.length === 0 && (audiosLoading || statsLoading);
+  const isWaitingForInitialData =
+    audios.length === 0 && dbSeriesList.length === 0 && (audiosLoading || statsLoading);
 
   if (isWaitingForInitialData) {
     return <HomeSkeleton />;
@@ -749,9 +965,9 @@ export const HomePage: React.FC<HomePageProps> = ({
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {stats && (
+            {(stats || dbSeriesList.length > 0) && (
               <span className="hidden sm:inline-flex badge-comic badge-comic-white text-[10px] py-1 px-2">
-                {stats.totalAudios || audios.length} Audio
+                {stats?.totalAudios || audios.length + dbSeriesList.length} Audio
               </span>
             )}
             <span
@@ -778,22 +994,22 @@ export const HomePage: React.FC<HomePageProps> = ({
         </div>
       )}
 
-      {/* 2. TOP 3 PHỔ BIẾN NHẤT (Sắp xếp theo lượt xem, không theo lượt tải mới nhất) */}
+      {/* 2. TOP 3 PHỔ BIẾN NHẤT (Hợp nhất Bộ truyện & Audio lẻ theo lượt xem cao nhất) */}
       <div className="w-full">
-        {top3Audios.length > 0 ? (
+        {top3Entries.length > 0 ? (
           <section
             role="region"
             aria-roledescription="carousel"
             aria-label="Top audio phổ biến nhất"
             tabIndex={0}
             onKeyDown={(e) => {
-              if (top3Audios.length <= 1) return;
+              if (top3Entries.length <= 1) return;
               if (e.key === 'ArrowLeft') {
                 e.preventDefault();
-                setHeroIndex((prev) => (prev - 1 + top3Audios.length) % top3Audios.length);
+                setHeroIndex((prev) => (prev - 1 + top3Entries.length) % top3Entries.length);
               } else if (e.key === 'ArrowRight') {
                 e.preventDefault();
-                setHeroIndex((prev) => (prev + 1) % top3Audios.length);
+                setHeroIndex((prev) => (prev + 1) % top3Entries.length);
               }
             }}
             className="flex flex-col gap-2.5 focus-visible:outline-2 focus-visible:outline-[#3A86FF] focus-visible:outline-offset-2 rounded-2xl"
@@ -804,16 +1020,16 @@ export const HomePage: React.FC<HomePageProps> = ({
               <div className="flex items-center gap-1.5 min-w-0">
                 <Flame className="w-4 h-4 text-[#E63946] shrink-0" strokeWidth={2.5} />
                 <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight truncate">
-                  Top {top3Audios.length} Phổ Biến Nhất
+                  Top {top3Entries.length} Phổ Biến Nhất
                 </h2>
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
-                {top3Audios.length > 1 && (
+                {top3Entries.length > 1 && (
                   <button
                     type="button"
                     onClick={() =>
-                      setHeroIndex((prev) => (prev - 1 + top3Audios.length) % top3Audios.length)
+                      setHeroIndex((prev) => (prev - 1 + top3Entries.length) % top3Entries.length)
                     }
                     className="w-9 h-9 rounded-lg bg-[var(--surface-card)] border-2 border-[var(--border-ink)] shadow-comic-sm flex items-center justify-center text-[var(--ink-primary)] hover:bg-[#FFE600] hover:text-[#111113] active:scale-95 transition-transform cursor-pointer"
                     aria-label="Truyện trước"
@@ -821,9 +1037,9 @@ export const HomePage: React.FC<HomePageProps> = ({
                     <ChevronLeft className="w-4 h-4" strokeWidth={2.5} />
                   </button>
                 )}
-                {top3Audios.map((slideAudio, idx) => (
+                {top3Entries.map((entry, idx) => (
                   <button
-                    key={slideAudio.id || idx}
+                    key={entry.kind === 'series' ? `s-${entry.series.id}` : `a-${entry.audio.id}`}
                     type="button"
                     onClick={() => setHeroIndex(idx)}
                     className="min-w-[28px] min-h-[28px] flex items-center justify-center cursor-pointer"
@@ -839,10 +1055,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                     />
                   </button>
                 ))}
-                {top3Audios.length > 1 && (
+                {top3Entries.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => setHeroIndex((prev) => (prev + 1) % top3Audios.length)}
+                    onClick={() => setHeroIndex((prev) => (prev + 1) % top3Entries.length)}
                     className="w-9 h-9 rounded-lg bg-[var(--surface-card)] border-2 border-[var(--border-ink)] shadow-comic-sm flex items-center justify-center text-[var(--ink-primary)] hover:bg-[#FFE600] hover:text-[#111113] active:scale-95 transition-transform cursor-pointer"
                     aria-label="Truyện kế tiếp"
                   >
@@ -853,8 +1069,12 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
 
             <span className="visually-hidden" aria-live="polite">
-              {top3Audios[heroIndex]
-                ? `Slide ${heroIndex + 1} trên ${top3Audios.length}: ${top3Audios[heroIndex].title}`
+              {top3Entries[heroIndex]
+                ? `Slide ${heroIndex + 1} trên ${top3Entries.length}: ${
+                    top3Entries[heroIndex].kind === 'series'
+                      ? top3Entries[heroIndex].series.title
+                      : top3Entries[heroIndex].audio.title
+                  }`
                 : ''}
             </span>
 
@@ -895,34 +1115,47 @@ export const HomePage: React.FC<HomePageProps> = ({
                       : `translateX(-${heroIndex * 100}%)`,
                 }}
               >
-                {top3Audios.map((rawAudio, idx) => (
-                  <HeroSlideCard
-                    key={rawAudio.id}
-                    rawAudio={rawAudio}
-                    idx={idx}
-                    fullAudio={audiosById.get(String(rawAudio.id)) || null}
-                    historyItem={historyByAudioId.get(String(rawAudio.id)) || null}
-                    playingAudio={playingAudio}
-                    playingEpisode={playingEpisode}
-                    playerDuration={playerDuration}
-                    isPlaying={isPlaying}
-                    isBuffering={isBuffering}
-                    playbackError={playbackError}
-                    playbackStatus={playbackStatus}
-                    isVipOrAdmin={
-                      user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP'
-                    }
-                    play={play}
-                    togglePlay={togglePlay}
-                    retryPlayback={retryPlayback}
-                    onRequireVip={() => {
-                      toast.error(
-                        'Nội dung này độc quyền dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!'
-                      );
-                      navigate('/membership');
-                    }}
-                  />
-                ))}
+                {top3Entries.map((entry, idx) =>
+                  entry.kind === 'series' ? (
+                    <HeroSeriesSlideCard
+                      key={`hero-series-${entry.series.id}`}
+                      series={entry.series}
+                      idx={idx}
+                      currentSeries={playingSeries}
+                      isPlaying={isPlaying}
+                      isBuffering={isBuffering}
+                      playSeries={playSeries}
+                      togglePlay={togglePlay}
+                    />
+                  ) : (
+                    <HeroSlideCard
+                      key={`hero-audio-${entry.audio.id}`}
+                      rawAudio={entry.audio}
+                      idx={idx}
+                      fullAudio={audiosById.get(String(entry.audio.id)) || null}
+                      historyItem={historyByAudioId.get(String(entry.audio.id)) || null}
+                      playingAudio={playingAudio}
+                      playingEpisode={playingEpisode}
+                      playerDuration={playerDuration}
+                      isPlaying={isPlaying}
+                      isBuffering={isBuffering}
+                      playbackError={playbackError}
+                      playbackStatus={playbackStatus}
+                      isVipOrAdmin={
+                        user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP'
+                      }
+                      play={play}
+                      togglePlay={togglePlay}
+                      retryPlayback={retryPlayback}
+                      onRequireVip={() => {
+                        toast.error(
+                          'Nội dung này độc quyền dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!'
+                        );
+                        navigate('/membership');
+                      }}
+                    />
+                  )
+                )}
               </div>
             </div>
           </section>
@@ -1046,7 +1279,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         </div>
 
-        {displayAudios.length === 0 ? (
+        {displayEntries.length === 0 ? (
           <div className="card-comic p-6 text-center flex flex-col items-center gap-2">
             <Inbox className="w-8 h-8 text-[var(--ink-muted)]" strokeWidth={2} />
             <span className="text-xs font-bold text-[var(--ink-secondary)]">
@@ -1068,69 +1301,106 @@ export const HomePage: React.FC<HomePageProps> = ({
             onScroll={handleAudiosHorizontalScroll}
             className="flex overflow-x-auto sm:overflow-visible sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 pb-2 no-scrollbar"
           >
-            {displayAudios.slice(0, audioBatchLimit).map((audio, index) => (
-              <Link
-                key={audio.id}
-                to={buildPlayerPath(audio)}
-                className="w-36 sm:w-auto flex flex-col gap-2 shrink-0 cursor-pointer group"
-              >
-                <div className="card-comic w-full aspect-[3/4] overflow-hidden relative card-comic-interactive">
-                  <img
-                    src={getOptimizedThumbnailUrl(audio.thumbnailUrl, 'card')}
-                    alt={audio.title}
-                    width={360}
-                    height={480}
-                    loading="lazy"
-                    decoding="async"
-                    onError={(e) => handleImageFallback(e, audio.thumbnailUrl)}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+            {displayEntries.slice(0, audioBatchLimit).map((entry, index) => {
+              const isSeries = entry.kind === 'series';
+              const key = isSeries ? `series-${entry.series.id}` : String(entry.audio.id);
+              const to = isSeries ? `/series/${entry.series.id}` : buildPlayerPath(entry.audio);
+              const thumb = isSeries
+                ? entry.series.thumbnailUrl || '/wavelink-icon.png'
+                : entry.audio.thumbnailUrl;
+              const title = isSeries ? entry.series.title : entry.audio.title;
+              const author = isSeries
+                ? entry.series.author || 'YouTube'
+                : entry.audio.author || 'Official';
+              const categoryName = isSeries
+                ? entry.series.categoryName || 'Chung'
+                : entry.audio.categoryName || 'Chung';
+              const views = isSeries ? entry.series.viewCount || 0 : entry.audio.viewCount || 0;
+              const epCount = isSeries
+                ? entry.series.totalEpisodes || entry.series.totalParts || 1
+                : entry.audio.totalEpisodes || entry.audio.episodes?.length || 1;
 
-                  <span className="absolute top-1.5 left-1.5 badge-comic badge-comic-purple text-[8px] py-0 px-1.5 font-black flex items-center gap-0.5">
-                    <Eye className="w-2.5 h-2.5" strokeWidth={2.5} />
-                    {(audio.viewCount || 0).toLocaleString()}
-                  </span>
+              return (
+                <Link
+                  key={key}
+                  to={to}
+                  className="w-36 sm:w-auto flex flex-col gap-2 shrink-0 cursor-pointer group"
+                >
+                  <div className="relative">
+                    {isSeries && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute top-1 left-1 right-0 bottom-0 rounded-2xl border-2 border-[var(--border-ink)] bg-[#FFE600] -z-0 translate-x-1 translate-y-1"
+                      />
+                    )}
+                    <div className="card-comic w-full aspect-[3/4] overflow-hidden relative card-comic-interactive">
+                      <img
+                        src={getOptimizedThumbnailUrl(thumb, 'card')}
+                        alt={title}
+                        width={360}
+                        height={480}
+                        loading="lazy"
+                        decoding="async"
+                        onError={(e) => handleImageFallback(e, thumb)}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 
-                  {homeTab === 'popular' ? (
-                    <span
-                      className={`absolute top-1.5 right-1.5 badge-comic ${
-                        index === 0
-                          ? 'badge-comic-yellow'
-                          : index === 1
-                            ? 'badge-comic-blue'
-                            : index === 2
-                              ? 'badge-comic-red'
-                              : 'badge-comic-white'
-                      } text-[8px] py-0 px-1.5 font-black`}
-                    >
-                      #{index + 1}
-                    </span>
-                  ) : (
-                    <span className="absolute top-1.5 right-1.5 badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-black">
-                      {audio.totalEpisodes || audio.episodes?.length || 1} TẬP
-                    </span>
-                  )}
+                      <span className="absolute top-1.5 left-1.5 badge-comic badge-comic-purple text-[8px] py-0 px-1.5 font-black flex items-center gap-0.5">
+                        {isSeries ? (
+                          <>
+                            <Layers className="w-2.5 h-2.5" strokeWidth={2.5} />
+                            {entry.series.totalParts} PHẦN
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-2.5 h-2.5" strokeWidth={2.5} />
+                            {views.toLocaleString()}
+                          </>
+                        )}
+                      </span>
 
-                  <span className="absolute bottom-1.5 left-1.5 right-1.5 badge-comic badge-comic-blue text-[8px] py-0 px-1.5 truncate font-bold text-center justify-center">
-                    {audio.categoryName || 'Chung'}
-                  </span>
-                </div>
+                      {homeTab === 'popular' ? (
+                        <span
+                          className={`absolute top-1.5 right-1.5 badge-comic ${
+                            index === 0
+                              ? 'badge-comic-yellow'
+                              : index === 1
+                                ? 'badge-comic-blue'
+                                : index === 2
+                                  ? 'badge-comic-red'
+                                  : 'badge-comic-white'
+                          } text-[8px] py-0 px-1.5 font-black`}
+                        >
+                          #{index + 1}
+                        </span>
+                      ) : (
+                        <span className="absolute top-1.5 right-1.5 badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-black">
+                          {epCount} TẬP
+                        </span>
+                      )}
 
-                <div className="flex flex-col">
-                  <h3 className="font-extrabold text-xs sm:text-[13px] text-[var(--ink-primary)] line-clamp-2 leading-tight group-hover:text-[#3A86FF] transition-colors">
-                    {audio.title}
-                  </h3>
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] truncate mt-0.5">
-                    <span className="truncate">{audio.author || 'Official'}</span>
-                    <span className="text-[10px] font-extrabold text-[var(--ink-secondary)] shrink-0 ml-1 flex items-center gap-0.5">
-                      <Eye className="w-2.5 h-2.5 text-[#8338EC]" strokeWidth={2.5} />
-                      {audio.viewCount || 0}
-                    </span>
+                      <span className="absolute bottom-1.5 left-1.5 right-1.5 badge-comic badge-comic-blue text-[8px] py-0 px-1.5 truncate font-bold text-center justify-center">
+                        {categoryName}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              </Link>
-            ))}
+
+                  <div className="flex flex-col">
+                    <h3 className="font-extrabold text-xs sm:text-[13px] text-[var(--ink-primary)] line-clamp-2 leading-tight group-hover:text-[#3A86FF] transition-colors">
+                      {title}
+                    </h3>
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] truncate mt-0.5">
+                      <span className="truncate">{author}</span>
+                      <span className="text-[10px] font-extrabold text-[var(--ink-secondary)] shrink-0 ml-1 flex items-center gap-0.5">
+                        <Eye className="w-2.5 h-2.5 text-[#8338EC]" strokeWidth={2.5} />
+                        {views}
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         )}
         {hasMoreAudios ? (
@@ -1329,8 +1599,8 @@ export const HomePage: React.FC<HomePageProps> = ({
         </section>
       )}
 
-      {/* 7. CÀY XUYÊN ĐÊM (Hiện theo hàng ngang, lướt ngang để xem thêm) */}
-      {marathonPicks.length > 0 && (
+      {/* 7. CÀY XUYÊN ĐÊM (Hiện theo hàng ngang, gộp cả Series dài & Audio dài) */}
+      {marathonEntries.length > 0 && (
         <section className="flex flex-col gap-3 content-visibility-auto">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1353,53 +1623,76 @@ export const HomePage: React.FC<HomePageProps> = ({
             data-testid="marathon-horizontal-scroller"
             className="flex overflow-x-auto gap-3.5 py-1 px-0.5 pb-2 no-scrollbar flex-nowrap"
           >
-            {marathonPicks.map((audio) => (
-              <Link
-                key={`marathon-${audio.id}`}
-                to={buildPlayerPath(audio)}
-                className="w-40 sm:w-44 shrink-0 flex flex-col gap-2 cursor-pointer group"
-              >
-                <div className="card-comic w-full aspect-[3/4] overflow-hidden relative card-comic-interactive">
-                  <img
-                    src={getOptimizedThumbnailUrl(audio.thumbnailUrl, 'card')}
-                    alt={audio.title}
-                    width={360}
-                    height={480}
-                    loading="lazy"
-                    decoding="async"
-                    onError={(e) => handleImageFallback(e, audio.thumbnailUrl)}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+            {marathonEntries.map((entry) => {
+              const isSeries = entry.kind === 'series';
+              const key = isSeries ? `marathon-series-${entry.series.id}` : `marathon-${entry.audio.id}`;
+              const to = isSeries ? `/series/${entry.series.id}` : buildPlayerPath(entry.audio);
+              const thumb = isSeries
+                ? entry.series.thumbnailUrl || '/wavelink-icon.png'
+                : entry.audio.thumbnailUrl;
+              const title = isSeries ? entry.series.title : entry.audio.title;
+              const author = isSeries
+                ? entry.series.author || 'YouTube'
+                : entry.audio.author || 'Official';
+              const categoryName = isSeries
+                ? entry.series.categoryName || 'Chung'
+                : entry.audio.categoryName || 'Chung';
+              const durText = isSeries
+                ? entry.series.formattedDuration || formatTime(entry.series.totalDurationSeconds || 0)
+                : entry.audio.formattedDuration || formatTime(entry.audio.totalDurationSeconds || 0);
+              const epCount = isSeries
+                ? entry.series.totalEpisodes || entry.series.totalParts || 1
+                : entry.audio.totalEpisodes || entry.audio.episodes?.length || 1;
+              const views = isSeries ? entry.series.viewCount || 0 : entry.audio.viewCount || 0;
 
-                  <span className="absolute top-1.5 left-1.5 badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-mono font-black text-[#111113] flex items-center gap-0.5">
-                    <Clock className="w-2.5 h-2.5" strokeWidth={2.5} />
-                    {audio.formattedDuration || formatTime(audio.totalDurationSeconds || 0)}
-                  </span>
+              return (
+                <Link
+                  key={key}
+                  to={to}
+                  className="w-40 sm:w-44 shrink-0 flex flex-col gap-2 cursor-pointer group"
+                >
+                  <div className="card-comic w-full aspect-[3/4] overflow-hidden relative card-comic-interactive">
+                    <img
+                      src={getOptimizedThumbnailUrl(thumb, 'card')}
+                      alt={title}
+                      width={360}
+                      height={480}
+                      loading="lazy"
+                      decoding="async"
+                      onError={(e) => handleImageFallback(e, thumb)}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 
-                  <span className="absolute top-1.5 right-1.5 badge-comic badge-comic-purple text-[8px] py-0 px-1.5 font-black text-white">
-                    {audio.totalEpisodes || audio.episodes?.length || 1} TẬP
-                  </span>
+                    <span className="absolute top-1.5 left-1.5 badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-mono font-black text-[#111113] flex items-center gap-0.5">
+                      <Clock className="w-2.5 h-2.5" strokeWidth={2.5} />
+                      {durText}
+                    </span>
 
-                  <span className="absolute bottom-1.5 left-1.5 right-1.5 badge-comic badge-comic-blue text-[8px] py-0 px-1.5 truncate font-bold text-center justify-center">
-                    {audio.categoryName || 'Chung'}
-                  </span>
-                </div>
+                    <span className="absolute top-1.5 right-1.5 badge-comic badge-comic-purple text-[8px] py-0 px-1.5 font-black text-white">
+                      {epCount} TẬP
+                    </span>
 
-                <div className="flex flex-col">
-                  <h3 className="font-extrabold text-xs sm:text-[13px] text-[var(--ink-primary)] line-clamp-2 leading-tight group-hover:text-[#3A86FF] transition-colors">
-                    {audio.title}
-                  </h3>
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] truncate mt-0.5">
-                    <span className="truncate">{audio.author || 'Official'}</span>
-                    <span className="text-[10px] font-extrabold text-[var(--ink-secondary)] shrink-0 ml-1 flex items-center gap-0.5">
-                      <Eye className="w-2.5 h-2.5 text-[#8338EC]" strokeWidth={2.5} />
-                      {(audio.viewCount || 0).toLocaleString()}
+                    <span className="absolute bottom-1.5 left-1.5 right-1.5 badge-comic badge-comic-blue text-[8px] py-0 px-1.5 truncate font-bold text-center justify-center">
+                      {categoryName}
                     </span>
                   </div>
-                </div>
-              </Link>
-            ))}
+
+                  <div className="flex flex-col">
+                    <h3 className="font-extrabold text-xs sm:text-[13px] text-[var(--ink-primary)] line-clamp-2 leading-tight group-hover:text-[#3A86FF] transition-colors">
+                      {title}
+                    </h3>
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] truncate mt-0.5">
+                      <span className="truncate">{author}</span>
+                      <span className="text-[10px] font-extrabold text-[var(--ink-secondary)] shrink-0 ml-1 flex items-center gap-0.5">
+                        <Eye className="w-2.5 h-2.5 text-[#8338EC]" strokeWidth={2.5} />
+                        {views.toLocaleString()}
+                      </span>
+                    </div>
+                  </div>
+                </Link>
+              );
+            })}
           </div>
         </section>
       )}

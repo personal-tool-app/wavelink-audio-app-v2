@@ -1,10 +1,11 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { usePlayerStore } from '@/stores/playerStore';
 import { SeriesPlayerPage } from '@/views/SeriesPlayerPage';
+import { HomePage } from '@/views/HomePage';
 import { AudioItem, Series } from '@/types';
 
 const mockSeries: Series = {
@@ -180,5 +181,66 @@ describe('Series Feature (PlayerStore Queue & Adaptive Episode List)', () => {
     // Case 2: collapsible group header for multi-episode video
     expect(screen.getByText('Phần 2: Nhập môn (Dài 5h)')).toBeInTheDocument();
     expect(screen.getByText(/2 đoạn/)).toBeInTheDocument();
+  });
+
+  it('renders Series across HomePage Hero, Main Grid, and Marathon when catalog contains only Series', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const seriesOnlySummary: Series = {
+      ...mockSeries,
+      viewCount: 42,
+      formattedDuration: '05:30:00',
+    };
+
+    const { api } = await import('@/services/api');
+    vi.spyOn(api.audio, 'getHomeSummary').mockResolvedValue({
+      topPopular: [],
+      marathonPicks: [],
+      seriesCandidates: [],
+      seriesList: [seriesOnlySummary],
+      topAuthors: [],
+    });
+    vi.spyOn(api.audio, 'getAudios').mockResolvedValue([]);
+
+    qc.setQueryData(['audios', 'home-summary'], {
+      topPopular: [],
+      marathonPicks: [],
+      seriesCandidates: [],
+      seriesList: [seriesOnlySummary],
+      topAuthors: [],
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/home']}>
+          <Routes>
+            <Route
+              path="/home"
+              element={
+                <HomePage
+                  initialAudios={[]}
+                  initialCatalogAudios={[]}
+                  initialCategories={[{ id: 1, name: 'Tiên Hiệp', slug: 'tien-hiep' }]}
+                  initialStats={{
+                    totalAudios: 2,
+                    totalEpisodes: 3,
+                    listeningCount: 1,
+                    completedCount: 0,
+                    totalHoursListened: 5,
+                  }}
+                />
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const popularTab = await screen.findByRole('button', { name: /Phổ Biến/i });
+    fireEvent.click(popularTab);
+
+    expect(screen.queryByText('Chưa có truyện trong thư viện')).not.toBeInTheDocument();
+    expect(screen.getByTestId('hero-carousel-track')).toHaveTextContent('Phàm Nhân Tu Tiên (Trọn Bộ)');
+    expect(screen.getByTestId('home-audios-scroller')).toHaveTextContent('Phàm Nhân Tu Tiên (Trọn Bộ)');
+    expect(screen.getByTestId('marathon-horizontal-scroller')).toHaveTextContent('Phàm Nhân Tu Tiên (Trọn Bộ)');
   });
 });

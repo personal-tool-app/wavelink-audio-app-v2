@@ -397,6 +397,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		sAudioIDs := lo.Map(sItems, func(it domain.SeriesItem, _ int) uint { return it.AudioID })
 		sAudioMap := make(map[uint]domain.Audio)
 		sEpCountMap := make(map[uint]int)
+		sViewUsersByAudio := make(map[uint]map[uint]bool)
 		if len(sAudioIDs) > 0 {
 			var sAudios []domain.Audio
 			h.db.Select("id, author_name, thumbnail_url, duration_seconds, status").
@@ -412,12 +413,29 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 			for _, r := range sEpRows {
 				sEpCountMap[r.AudioID] = r.Cnt
 			}
+
+			type sViewRow struct {
+				AudioID uint
+				UserID  uint
+			}
+			var sViewRows []sViewRow
+			h.db.Model(&domain.ListeningProgress{}).
+				Select("audio_id, user_id").
+				Where("audio_id IN ? AND progress_percent >= 15.0", sAudioIDs).
+				Scan(&sViewRows)
+			for _, vr := range sViewRows {
+				if sViewUsersByAudio[vr.AudioID] == nil {
+					sViewUsersByAudio[vr.AudioID] = make(map[uint]bool)
+				}
+				sViewUsersByAudio[vr.AudioID][vr.UserID] = true
+			}
 		}
 		sItemsBySeries := lo.GroupBy(sItems, func(it domain.SeriesItem) uint { return it.SeriesID })
 		filteredSeries := make([]domain.Series, 0, len(activeSeries))
 		for _, s := range activeSeries {
 			itemsForS := sItemsBySeries[s.ID]
 			parts, totalEps, totalDur := 0, 0, 0
+			uniqueViewers := make(map[uint]bool)
 			for _, it := range itemsForS {
 				aud, ok := sAudioMap[it.AudioID]
 				if !ok {
@@ -436,6 +454,9 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 				if s.Author == "" && aud.Author != "" {
 					s.Author = aud.Author
 				}
+				for uid := range sViewUsersByAudio[aud.ID] {
+					uniqueViewers[uid] = true
+				}
 			}
 			if parts == 0 {
 				continue
@@ -447,6 +468,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 			s.TotalEpisodes = totalEps
 			s.TotalDurationSeconds = totalDur
 			s.FormattedDuration = logic.FormatDuration(totalDur)
+			s.ViewCount = int64(len(uniqueViewers))
 			filteredSeries = append(filteredSeries, s)
 		}
 		activeSeries = filteredSeries
