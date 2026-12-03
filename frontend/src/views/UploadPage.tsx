@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Youtube,
@@ -22,9 +22,11 @@ import {
   Info,
   Clock,
   Sparkles,
+  Layers,
 } from 'lucide-react';
 import { useCategories } from '@/hooks/useCategories';
 import { useTags } from '@/hooks/useTags';
+import { useSeriesList } from '@/hooks/useSeries';
 import { buildPlayerPath, slugifyVietnamese } from '@/lib/slug';
 import { useImportYouTube, useImportQuota } from '@/hooks/useAudio';
 import { triggerNotificationSync } from '@/hooks/useNotifications';
@@ -71,6 +73,13 @@ export const UploadPage: React.FC = () => {
   const [blockSize, setBlockSize] = useState<number>(14400);
   const [isVipOnly, setIsVipOnly] = useState(false);
   const [freeEpisodesCount, setFreeEpisodesCount] = useState<number>(1);
+  const [selectedSeriesOption, setSelectedSeriesOption] = useState<string>('');
+  const [newSeriesTitle, setNewSeriesTitle] = useState<string>('');
+  const { data: mySeriesResp } = useSeriesList(
+    { my: true, all: true },
+    Boolean(user && !user.isGuest)
+  );
+  const mySeriesList = mySeriesResp?.items || [];
 
   const [isChecking, setIsChecking] = useState(false);
   const [previewData, setPreviewData] = useState<YouTubePreviewData | null>(null);
@@ -416,6 +425,11 @@ export const UploadPage: React.FC = () => {
         durationSeconds: dur,
         isVipOnly,
         freeEpisodesCount: isVipOnly ? freeEpisodesCount : 1,
+        ...(selectedSeriesOption === 'new' && newSeriesTitle.trim()
+          ? { seriesTitle: newSeriesTitle.trim() }
+          : selectedSeriesOption && Number(selectedSeriesOption) > 0
+            ? { seriesId: Number(selectedSeriesOption) }
+            : {}),
       });
 
       if (
@@ -474,9 +488,18 @@ export const UploadPage: React.FC = () => {
               Nhập Nguồn YouTube
             </h1>
           </div>
-          <span className="badge-comic badge-comic-white text-[9px] font-black">
-            100% POLICY COMPLIANT
-          </span>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Link
+              to="/my-series"
+              className="btn-comic btn-comic-white px-3 py-1 text-[11px] flex items-center gap-1.5"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#8338EC]" />
+              <span>Bộ truyện của tôi</span>
+            </Link>
+            <span className="badge-comic badge-comic-white text-[9px] font-black">
+              100% POLICY COMPLIANT
+            </span>
+          </div>
         </div>
         <p className="text-xs font-bold text-[#111113]/80 mt-0.5">
           Hệ thống máy phát ảo MP3: Không tải tệp về server, trực tiếp phát luồng từ Google CDN.
@@ -814,6 +837,34 @@ export const UploadPage: React.FC = () => {
               )}
             </div>
             )}
+            <div className="flex flex-col gap-1.5 pt-2 border-t border-[var(--border-ink)]/15">
+              <label className="text-xs font-extrabold uppercase text-[var(--ink-primary)] flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-[#8338EC]" />
+                <span>Gom vào Bộ truyện (tùy chọn)</span>
+              </label>
+              <select
+                value={selectedSeriesOption}
+                onChange={(e) => setSelectedSeriesOption(e.target.value)}
+                className="input-comic text-xs"
+              >
+                <option value="">-- Không gom (Video lẻ) --</option>
+                <option value="new">+ Tạo bộ truyện mới từ video này</option>
+                {mySeriesList.map((s) => (
+                  <option key={s.id} value={String(s.id)}>
+                    Thêm vào: {s.title} ({s.totalParts} phần)
+                  </option>
+                ))}
+              </select>
+              {selectedSeriesOption === 'new' && (
+                <input
+                  type="text"
+                  value={newSeriesTitle}
+                  onChange={(e) => setNewSeriesTitle(e.target.value)}
+                  placeholder="Nhập tên bộ truyện mới..."
+                  className="input-comic text-xs mt-1"
+                />
+              )}
+            </div>
           </div>
         </div>
 

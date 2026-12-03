@@ -5,6 +5,7 @@ import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   Home,
   Library,
+  Layers,
   Plus,
   Users,
   Bell,
@@ -45,6 +46,16 @@ export const SidebarNav: React.FC = React.memo(() => {
       icon: Library,
       isActive: pathname.startsWith('/library'),
     },
+    ...(user && !user.isGuest
+      ? [
+          {
+            to: '/my-series',
+            label: 'Bộ truyện',
+            icon: Layers,
+            isActive: pathname.startsWith('/my-series'),
+          },
+        ]
+      : []),
     {
       to: '/community',
       label: 'Cộng đồng',

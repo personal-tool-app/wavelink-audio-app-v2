@@ -104,6 +104,55 @@ type Audio struct {
 	CurrentEpisodeNumber int      `json:"currentEpisodeNumber" gorm:"-"`
 	CurrentEpisodeTitle  string   `json:"currentEpisodeTitle" gorm:"-"`
 	ViewCount            int64    `json:"viewCount" gorm:"-"`
+	SeriesID             uint     `json:"seriesId,omitempty" gorm:"-"`
+	SeriesTitle          string   `json:"seriesTitle,omitempty" gorm:"-"`
+	SeriesOrder          int      `json:"seriesOrder,omitempty" gorm:"-"`
+}
+
+// Series Entity (Bộ truyện gom nhiều YouTube Audio theo thứ tự)
+type Series struct {
+	ID           uint      `json:"id" gorm:"primaryKey"`
+	Title        string    `json:"title" gorm:"size:255;not null;index"`
+	Slug         string    `json:"slug" gorm:"size:255;index"`
+	Description  string    `json:"description" gorm:"type:text"`
+	Author       string    `json:"author" gorm:"column:author_name;size:150"`
+	ThumbnailURL string    `json:"thumbnailUrl" gorm:"column:thumbnail_url;size:500"`
+	CategoryID   uint      `json:"categoryId" gorm:"column:category_id;index;default:0"`
+	Category     *Category `json:"category,omitempty" gorm:"foreignKey:CategoryID"`
+	Status       string    `json:"status" gorm:"size:20;default:'ACTIVE';index"`
+	IsVIPOnly    bool      `json:"isVipOnly" gorm:"column:is_vip_only;default:false"`
+	CreatedBy    uint      `json:"createdBy" gorm:"column:created_by;index;default:0"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+
+	// Relations
+	Items []SeriesItem `json:"items,omitempty" gorm:"foreignKey:SeriesID;constraint:OnDelete:CASCADE;"`
+
+	// Computed / Enriched Fields
+	CategoryName         string  `json:"categoryName" gorm:"-"`
+	TotalParts           int     `json:"totalParts" gorm:"-"`
+	TotalEpisodes        int     `json:"totalEpisodes" gorm:"-"`
+	TotalDurationSeconds int     `json:"totalDurationSeconds" gorm:"-"`
+	FormattedDuration    string  `json:"formattedDuration" gorm:"-"`
+	ViewCount            int64   `json:"viewCount" gorm:"-"`
+	ProgressPercent      float64 `json:"progressPercent" gorm:"-"`
+	CurrentAudioID       uint    `json:"currentAudioId,omitempty" gorm:"-"`
+	CurrentEpisodeID     uint    `json:"currentEpisodeId,omitempty" gorm:"-"`
+	CurrentPartNumber    int     `json:"currentPartNumber,omitempty" gorm:"-"`
+	LastPositionSeconds  int     `json:"lastPositionSeconds,omitempty" gorm:"-"`
+}
+
+// SeriesItem Entity (Liên kết 1 Audio vào 1 Series với thứ tự cụ thể; 1 Audio tối đa thuộc 1 Series)
+type SeriesItem struct {
+	ID          uint      `json:"id" gorm:"primaryKey"`
+	SeriesID    uint      `json:"seriesId" gorm:"column:series_id;not null;index:idx_series_order,priority:1"`
+	AudioID     uint      `json:"audioId" gorm:"column:audio_id;not null;uniqueIndex:uk_series_item_audio"`
+	SortOrder   int       `json:"sortOrder" gorm:"column:sort_order;not null;default:1;index:idx_series_order,priority:2"`
+	CustomTitle string    `json:"customTitle,omitempty" gorm:"column:custom_title;size:255"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+
+	Audio *Audio `json:"audio,omitempty" gorm:"foreignKey:AudioID"`
 }
 
 // Episode Entity (Logical segment)
@@ -316,6 +365,8 @@ func (SystemSetting) TableName() string          { return "system_settings" }
 func (CommunityMessage) TableName() string       { return "community_messages" }
 func (SupportTicket) TableName() string          { return "support_tickets" }
 func (AdminAuditLog) TableName() string          { return "admin_audit_logs" }
+func (Series) TableName() string                 { return "series" }
+func (SeriesItem) TableName() string             { return "series_items" }
 
 // Consolidated History Item for Profile
 type ConsolidatedHistoryItem struct {

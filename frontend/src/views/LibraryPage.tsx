@@ -661,6 +661,16 @@ export const LibraryPage: React.FC = () => {
                     />
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {a.seriesId && (
+                      <Link
+                        to={`/series/${a.seriesId}`}
+                        onClick={(e) => e.stopPropagation()}
+                        className="btn-comic btn-comic-purple text-[10px] py-1 px-2"
+                        title={a.seriesTitle ? `Thuộc bộ: ${a.seriesTitle}` : 'Xem trọn bộ truyện'}
+                      >
+                        Bộ truyện
+                      </Link>
+                    )}
                     <Link
                       to={buildPlayerPath(a)}
                       onClick={(e) => {

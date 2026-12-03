@@ -18,6 +18,7 @@ import (
 	"audio-app-backend/modules/membership"
 	"audio-app-backend/modules/notification"
 	"audio-app-backend/modules/progress"
+	"audio-app-backend/modules/series"
 	"audio-app-backend/modules/stats"
 	"audio-app-backend/modules/stream"
 	"audio-app-backend/modules/taxonomy"
@@ -165,6 +166,10 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 		// 5. Episode Module
 		episodeHandler := episode.NewHandler(db)
 		episodeHandler.RegisterRoutes(v1)
+
+		// 5b. Series Module (Bộ truyện gom nhiều YouTube video)
+		seriesHandler := series.NewHandler(db)
+		seriesHandler.RegisterRoutes(v1)
 
 		// 6. Progress Module (Sync 60s)
 		progressHandler := progress.NewHandler(db)

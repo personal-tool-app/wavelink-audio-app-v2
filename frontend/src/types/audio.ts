@@ -46,6 +46,9 @@ export interface AudioItem {
   updatedAt?: string;
   episodes?: Episode[];
   viewCount?: number;
+  seriesId?: number;
+  seriesTitle?: string;
+  seriesOrder?: number;
 }
 
 export interface AudioFilter {
@@ -62,6 +65,7 @@ export interface AudioFilter {
   sort?: string;
   fields?: 'lite' | 'catalog';
   all?: boolean;
+  excludeSeries?: boolean;
 }
 
 export interface SuggestedTag {
@@ -102,6 +106,8 @@ export interface ImportYouTubePayload {
   durationSeconds?: number;
   isVipOnly?: boolean;
   freeEpisodesCount?: number;
+  seriesId?: number;
+  seriesTitle?: string;
 }
 
 export interface ImportResult {
@@ -132,6 +138,65 @@ export interface StreamTokenResponse {
   quality?: StreamQuality;
 }
 
+export interface SeriesItem {
+  id: number;
+  seriesId: number;
+  audioId: number;
+  sortOrder: number;
+  customTitle?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  audio?: AudioItem;
+}
+
+export interface Series {
+  id: number;
+  title: string;
+  slug?: string;
+  description?: string;
+  author?: string;
+  thumbnailUrl?: string;
+  categoryId: number;
+  categoryName?: string;
+  status?: string;
+  isVipOnly?: boolean;
+  createdBy?: number;
+  createdAt?: string;
+  updatedAt?: string;
+  items?: SeriesItem[];
+  totalParts: number;
+  totalEpisodes: number;
+  totalDurationSeconds: number;
+  formattedDuration?: string;
+  viewCount?: number;
+  progressPercent?: number;
+  currentAudioId?: number;
+  currentEpisodeId?: number;
+  currentPartNumber?: number;
+  lastPositionSeconds?: number;
+}
+
+export interface CreateSeriesPayload {
+  title: string;
+  description?: string;
+  author?: string;
+  thumbnailUrl?: string;
+  categoryId?: number;
+  isVipOnly?: boolean;
+  audioIds?: number[];
+  items?: Array<{ audioId: number; sortOrder?: number; customTitle?: string }>;
+}
+
+export interface UpdateSeriesPayload {
+  title?: string;
+  description?: string;
+  author?: string;
+  thumbnailUrl?: string;
+  categoryId?: number;
+  status?: string;
+  isVipOnly?: boolean;
+}
+
 export interface AuthorHighlightSummary {
   name: string;
   audioCount: number;
@@ -144,35 +209,6 @@ export interface HomeSummaryData {
   topPopular: AudioItem[];
   marathonPicks: AudioItem[];
   seriesCandidates: AudioItem[];
-  topAuthors: AuthorHighlightSummary[];
-}
-
-export interface AuthorHighlightSummary {
-  name: string;
-  audioCount: number;
-  totalEpisodes: number;
-  totalViews: number;
-  sampleThumbnail: string;
-}
-
-export interface HomeSummaryData {
-  topPopular: AudioItem[];
-  marathonPicks: AudioItem[];
-  seriesCandidates: AudioItem[];
-  topAuthors: AuthorHighlightSummary[];
-}
-
-export interface AuthorHighlightSummary {
-  name: string;
-  audioCount: number;
-  totalEpisodes: number;
-  totalViews: number;
-  sampleThumbnail: string;
-}
-
-export interface HomeSummaryData {
-  topPopular: AudioItem[];
-  marathonPicks: AudioItem[];
-  seriesCandidates: AudioItem[];
+  seriesList?: Series[];
   topAuthors: AuthorHighlightSummary[];
 }

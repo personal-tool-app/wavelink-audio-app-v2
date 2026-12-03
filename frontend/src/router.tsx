@@ -11,6 +11,12 @@ const PlayerPage = lazy(() =>
   import('@/pages/PlayerPage').then((m) => ({ default: m.PlayerPage }))
 );
 const UploadPage = lazy(() => import('@/pages/UploadPage').then((m) => ({ default: m.UploadPage })));
+const MySeriesPage = lazy(() =>
+  import('@/pages/MySeriesPage').then((m) => ({ default: m.MySeriesPage }))
+);
+const SeriesPlayerPage = lazy(() =>
+  import('@/pages/SeriesPlayerPage').then((m) => ({ default: m.SeriesPlayerPage }))
+);
 const CommunityPage = lazy(() =>
   import('@/pages/CommunityPage').then((m) => ({ default: m.CommunityPage }))
 );
@@ -32,6 +38,9 @@ const AdminOverviewPage = lazy(() =>
 );
 const AdminAudiosPage = lazy(() =>
   import('@/pages/admin/AdminAudiosPage').then((m) => ({ default: m.AdminAudiosPage }))
+);
+const AdminSeriesPage = lazy(() =>
+  import('@/pages/admin/AdminSeriesPage').then((m) => ({ default: m.AdminSeriesPage }))
 );
 const AdminEpisodesPage = lazy(() =>
   import('@/pages/admin/AdminEpisodesPage').then((m) => ({ default: m.AdminEpisodesPage }))
@@ -69,6 +78,8 @@ export const AppRoutes: React.FC = () => {
         <Route path="/home" element={<HomePage />} />
         <Route path="/library" element={<LibraryPage />} />
         <Route path="/player/:id" element={<PlayerPage />} />
+        <Route path="/series/:id" element={<SeriesPlayerPage />} />
+        <Route path="/my-series" element={<MySeriesPage />} />
         <Route path="/upload" element={<UploadPage />} />
         <Route path="/community" element={<CommunityPage />} />
         <Route path="/profile" element={<ProfilePage />} />
@@ -83,6 +94,7 @@ export const AppRoutes: React.FC = () => {
         <Route element={<AdminGuard />}>
           <Route path="/admin" element={<AdminOverviewPage />} />
           <Route path="/admin/audios" element={<AdminAudiosPage />} />
+          <Route path="/admin/series" element={<AdminSeriesPage />} />
           <Route path="/admin/episodes" element={<AdminEpisodesPage />} />
           <Route path="/admin/categories" element={<AdminCategoriesPage />} />
           <Route path="/admin/users" element={<AdminAccountsPage />} />

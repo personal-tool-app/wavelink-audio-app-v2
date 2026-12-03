@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { AudioItem, Episode } from '@/types';
+import { AudioItem, Episode, Series } from '@/types';
 import { api } from '@/services/api';
 import { API_BASE } from '@/lib/axiosClient';
 import { rateCoordinator, RateSyncStatus } from '@/lib/playbackRateCoordinator';
@@ -364,6 +364,8 @@ export async function measureProgressionRate(durationMs: number = 3000): Promise
 interface PlayerState {
   currentAudio: AudioItem | null;
   currentEpisode: Episode | null;
+  currentSeries: Series | null;
+  seriesQueue: AudioItem[];
   isPlaying: boolean;
   isBuffering: boolean;
   playbackStatus: UnifiedPlaybackStatus;
@@ -396,6 +398,12 @@ interface PlayerState {
   setEngineMode: (mode: AudioEngineType) => void;
   fallbackToYouTube: (reason?: string) => void;
   play: (audio: AudioItem, episode?: Episode | null, seekSeconds?: number | null) => void;
+  playSeries: (
+    series: Series,
+    targetAudioId?: number | null,
+    targetEpisode?: Episode | null,
+    seekSeconds?: number | null
+  ) => void;
   togglePlay: () => void;
   pause: () => void;
   resume: () => void;
@@ -533,6 +541,8 @@ if (initialSleepTimer.endTimestamp) {
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   currentAudio: null,
   currentEpisode: null,
+  currentSeries: null,
+  seriesQueue: [],
   isPlaying: false,
   isBuffering: false,
   playbackStatus: 'idle',
@@ -914,8 +924,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 
+  playSeries: (series, targetAudioId = null, targetEpisode = null, seekSeconds = null) => {
+    if (!series || !series.items || series.items.length === 0) return;
+    const queue = series.items
+      .slice()
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((it) => it.audio)
+      .filter((a): a is AudioItem => Boolean(a));
+    if (queue.length === 0) return;
+
+    const desiredId = targetAudioId ?? series.currentAudioId ?? queue[0].id;
+    const targetAudio = queue.find((a) => a.id === desiredId) || queue[0];
+    set({ currentSeries: series, seriesQueue: queue });
+    get().play(targetAudio, targetEpisode, seekSeconds);
+  },
+
   play: (audio: AudioItem, episode = null, seekSeconds = null) => {
     if (!audio) return;
+
+    const activeSeries = get().currentSeries;
+    const activeQueue = get().seriesQueue;
+    if (activeSeries && !activeQueue.some((a) => a.id === audio.id)) {
+      set({ currentSeries: null, seriesQueue: [] });
+    }
 
     // 1. Lưu lại tiến trình của tập trước nếu đang đổi sang tập khác hoặc truyện khác
     const prevAudio = get().currentAudio;
@@ -1749,7 +1780,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   nextEpisode: () => {
-    const { currentAudio, currentEpisode, currentTime, duration } = get();
+    const { currentAudio, currentEpisode, currentTime, duration, currentSeries, seriesQueue } = get();
     if (!currentAudio || !currentAudio.episodes) return;
     if (currentEpisode) {
       saveProgressFor(currentAudio, currentEpisode, currentTime, duration);
@@ -1763,11 +1794,25 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         return;
       }
       get().play(currentAudio, nextEp, undefined);
+      return;
+    }
+
+    if (currentSeries && seriesQueue.length > 0) {
+      const audioIdx = seriesQueue.findIndex((a) => a.id === currentAudio.id);
+      if (audioIdx !== -1 && audioIdx + 1 < seriesQueue.length) {
+        const nextAudio = seriesQueue[audioIdx + 1];
+        const firstEp = nextAudio.episodes && nextAudio.episodes.length > 0 ? nextAudio.episodes[0] : null;
+        if (firstEp && isEpisodeVipBlocked(nextAudio, firstEp)) {
+          toast.error('Tập tiếp theo trong bộ truyện chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!');
+          return;
+        }
+        get().play(nextAudio, firstEp, 0);
+      }
     }
   },
 
   prevEpisode: () => {
-    const { currentAudio, currentEpisode, currentTime, duration } = get();
+    const { currentAudio, currentEpisode, currentTime, duration, currentSeries, seriesQueue } = get();
     if (!currentAudio || !currentAudio.episodes) return;
     if (currentEpisode) {
       saveProgressFor(currentAudio, currentEpisode, currentTime, duration);
@@ -1776,9 +1821,23 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const currentIndex = eps.findIndex((e) => e.id === currentEpisode?.id);
     if (currentIndex > 0) {
       get().play(currentAudio, eps[currentIndex - 1], undefined);
-    } else {
-      get().seekTo(0);
+      return;
     }
+
+    if (currentSeries && seriesQueue.length > 0 && currentTime < 5) {
+      const audioIdx = seriesQueue.findIndex((a) => a.id === currentAudio.id);
+      if (audioIdx > 0) {
+        const prevAudio = seriesQueue[audioIdx - 1];
+        const lastEp =
+          prevAudio.episodes && prevAudio.episodes.length > 0
+            ? prevAudio.episodes[prevAudio.episodes.length - 1]
+            : null;
+        get().play(prevAudio, lastEp, 0);
+        return;
+      }
+    }
+
+    get().seekTo(0);
   },
 
   setPlaybackRate: (rate: number, userId?: number | string | null) => {
@@ -1993,6 +2052,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({
       currentAudio: null,
       currentEpisode: null,
+      currentSeries: null,
+      seriesQueue: [],
       isPlaying: false,
       isBuffering: false,
       playbackStatus: 'stopped',
@@ -2051,6 +2112,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({
       currentAudio: null,
       currentEpisode: null,
+      currentSeries: null,
+      seriesQueue: [],
       isPlaying: false,
       isBuffering: false,
       playbackStatus: 'idle',

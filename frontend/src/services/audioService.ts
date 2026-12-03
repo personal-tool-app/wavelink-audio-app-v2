@@ -228,6 +228,7 @@ export const audioService = {
         if (filter.userId) params.append('userId', String(filter.userId));
         else if (filter.createdBy) params.append('createdBy', String(filter.createdBy));
         if (filter.sort) params.append('sort', filter.sort);
+        if (filter.excludeSeries) params.append('excludeSeries', 'true');
 
         const res = await axiosClient.get<{
           success: boolean;
@@ -636,6 +637,8 @@ export const audioService = {
           blockSizeSeconds: blockSize,
           isVipOnly: payload.isVipOnly,
           freeEpisodesCount: payload.freeEpisodesCount,
+          seriesId: payload.seriesId,
+          seriesTitle: payload.seriesTitle,
         });
 
         if (res.data.success) {

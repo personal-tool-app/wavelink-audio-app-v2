@@ -8,6 +8,7 @@ import {
   Receipt,
   Crown,
   BookOpen,
+  Layers,
   Scissors,
   Tags,
   MessageSquare,
@@ -25,6 +26,7 @@ export interface AdminTabsProps {
     | 'orders'
     | 'vip'
     | 'audios'
+    | 'series'
     | 'episodes'
     | 'categories'
     | 'community'
@@ -40,6 +42,7 @@ export const ADMIN_TABS = [
   { key: 'orders', to: '/admin/orders', label: 'Đơn hàng', icon: Receipt },
   { key: 'vip', to: '/admin/vip', label: 'Gói VIP', icon: Crown },
   { key: 'audios', to: '/admin/audios', label: 'Kho audio', icon: BookOpen },
+  { key: 'series', to: '/admin/series', label: 'Bộ truyện', icon: Layers },
   { key: 'episodes', to: '/admin/episodes', label: 'Phân tập', icon: Scissors },
   { key: 'categories', to: '/admin/categories', label: 'Danh mục', icon: Tags },
   { key: 'community', to: '/admin/community', label: 'Cộng đồng', icon: MessageSquare },

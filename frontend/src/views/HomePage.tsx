@@ -354,6 +354,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     () => ({
       page: 1,
       limit: audioBatchLimit,
+      excludeSeries: true,
       ...(selectedCategory !== null ? { categoryId: selectedCategory } : {}),
       ...(homeTab === 'popular' ? { sort: 'popular' } : {}),
     }),
@@ -1158,8 +1159,8 @@ export const HomePage: React.FC<HomePageProps> = ({
         ) : null}
       </section>
 
-      {/* 5. BỘ TRUYỆN NHIỀU PHẦN (Lấy tất cả bộ truyện cùng tên/tác giả, lướt ngang load 10 thẻ cùng lúc) */}
-      {groupedSeries.length > 0 && (
+      {/* 5. BỘ TRUYỆN NHIỀU PHẦN (Ưu tiên Series đã gom tường minh từ DB, kết hợp heuristic nếu có) */}
+      {( (homeSummary?.seriesList && homeSummary.seriesList.length > 0) || groupedSeries.length > 0 ) && (
         <section className="flex flex-col gap-3 content-visibility-auto">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1175,6 +1176,61 @@ export const HomePage: React.FC<HomePageProps> = ({
             onScroll={handleSeriesScroll}
             className="flex overflow-x-auto gap-3.5 py-1 px-0.5 pb-2 no-scrollbar flex-nowrap"
           >
+            {(homeSummary?.seriesList || []).map((series) => (
+              <Link
+                key={`db-series-${series.id}`}
+                to={`/series/${series.id}`}
+                className="w-40 sm:w-44 shrink-0 flex flex-col gap-2 cursor-pointer group"
+              >
+                <div className="relative pr-1.5 pb-1.5">
+                  <div
+                    aria-hidden="true"
+                    className="absolute top-1.5 left-1.5 right-0 bottom-0 rounded-2xl border-2 border-[var(--border-ink)] bg-[#FFE600]"
+                  />
+                  <div className="card-comic w-full aspect-[3/4] overflow-hidden relative card-comic-interactive">
+                    <img
+                      src={getOptimizedThumbnailUrl(series.thumbnailUrl || '/wavelink-icon.png', 'card')}
+                      alt={series.title}
+                      width={360}
+                      height={480}
+                      loading="lazy"
+                      decoding="async"
+                      onError={(e) => handleImageFallback(e, series.thumbnailUrl || '/wavelink-icon.png')}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+
+                    <span className="absolute top-1.5 left-1.5 badge-comic badge-comic-purple text-[8px] py-0 px-1.5 font-black">
+                      {series.totalParts} PHẦN
+                    </span>
+
+                    <span className="absolute top-1.5 right-1.5 badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-black text-[#111113]">
+                      {series.totalEpisodes} TẬP
+                    </span>
+
+                    <span className="absolute bottom-1.5 left-1.5 right-1.5 badge-comic badge-comic-blue text-[8px] py-0 px-1.5 truncate font-bold text-center justify-center">
+                      {series.totalDurationSeconds > 0
+                        ? formatTime(series.totalDurationSeconds)
+                        : series.categoryName || 'Chung'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col">
+                  <h3 className="font-extrabold text-xs sm:text-[13px] text-[var(--ink-primary)] line-clamp-2 leading-tight group-hover:text-[#3A86FF] transition-colors">
+                    {series.title}
+                  </h3>
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[var(--ink-muted)] truncate mt-0.5">
+                    <span className="truncate">{series.author || 'YouTube'}</span>
+                    <span className="text-[10px] font-extrabold text-[#3A86FF] shrink-0 ml-1 flex items-center">
+                      <span>Nghe bộ</span>
+                      <ChevronRight className="w-3 h-3" strokeWidth={2.5} />
+                    </span>
+                  </div>
+                </div>
+              </Link>
+            ))}
+
             {visibleSeries.map((series) => (
               <Link
                 key={series.key}

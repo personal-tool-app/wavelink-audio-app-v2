@@ -13,6 +13,7 @@ import { userService } from './userService';
 import { guestSessionService } from './guestSessionService';
 import { communityService } from './communityService';
 import { adminService } from './adminService';
+import { seriesService } from './seriesService';
 
 function purgeLegacyLocalStorageDb(): void {
   if (typeof localStorage === 'undefined') return;
@@ -59,6 +60,7 @@ export const api = {
   guestSession: guestSessionService,
   community: communityService,
   admin: adminService,
+  series: seriesService,
 
   async init(): Promise<boolean> {
     purgeLegacyLocalStorageDb();

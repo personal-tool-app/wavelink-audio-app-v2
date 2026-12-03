@@ -124,6 +124,8 @@ func AutoMigrate(db *gorm.DB) error {
 		&domain.CommunityMessage{},
 		&domain.SupportTicket{},
 		&domain.AdminAuditLog{},
+		&domain.Series{},
+		&domain.SeriesItem{},
 	}
 
 	var firstErr error

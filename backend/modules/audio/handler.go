@@ -87,6 +87,8 @@ type ImportYouTubeRequest struct {
 	BlockSizeSeconds  int      `json:"blockSizeSeconds"`
 	IsVIPOnly         bool     `json:"isVipOnly"`
 	FreeEpisodesCount *int     `json:"freeEpisodesCount"`
+	SeriesID          *uint    `json:"seriesId"`
+	SeriesTitle       string   `json:"seriesTitle"`
 }
 
 type UpdateAudioRequest struct {
@@ -163,6 +165,23 @@ func (h *Handler) enrichCatalogAudios(audios []domain.Audio) []domain.Audio {
 		viewMap[vs.AudioID] = vs.Views
 	}
 
+	type seriesMetaRow struct {
+		AudioID     uint   `gorm:"column:audio_id"`
+		SeriesID    uint   `gorm:"column:series_id"`
+		SeriesTitle string `gorm:"column:series_title"`
+		SortOrder   int    `gorm:"column:sort_order"`
+	}
+	var sRows []seriesMetaRow
+	h.db.Table("series_items").
+		Select("series_items.audio_id, series_items.series_id, series_items.sort_order, series.title as series_title").
+		Joins("JOIN series ON series.id = series_items.series_id").
+		Where("series_items.audio_id IN ? AND series.status = ?", audioIDs, domain.StatusActive).
+		Scan(&sRows)
+	sMetaMap := make(map[uint]seriesMetaRow, len(sRows))
+	for _, sr := range sRows {
+		sMetaMap[sr.AudioID] = sr
+	}
+
 	result := make([]domain.Audio, 0, len(audios))
 	for _, a := range audios {
 		a.ViewCount = viewMap[a.ID]
@@ -173,6 +192,11 @@ func (h *Handler) enrichCatalogAudios(audios []domain.Audio) []domain.Audio {
 		a.TotalEpisodes = epCountMap[a.ID]
 		if a.TotalEpisodes <= 0 {
 			a.TotalEpisodes = 1
+		}
+		if sm, ok := sMetaMap[a.ID]; ok {
+			a.SeriesID = sm.SeriesID
+			a.SeriesTitle = sm.SeriesTitle
+			a.SeriesOrder = sm.SortOrder
 		}
 		result = append(result, a)
 	}
@@ -191,15 +215,19 @@ type HomeSummaryResponse struct {
 	TopPopular       []domain.Audio           `json:"topPopular"`
 	MarathonPicks    []domain.Audio           `json:"marathonPicks"`
 	SeriesCandidates []domain.Audio           `json:"seriesCandidates"`
+	SeriesList       []domain.Series          `json:"seriesList"`
 	TopAuthors       []AuthorHighlightSummary `json:"topAuthors"`
 }
 
 // GetHomeSummary returns only compact aggregated slices for HomePage instead of fetching the full catalog.
 func (h *Handler) GetHomeSummary(c *gin.Context) {
+	const notInSeriesCond = "NOT EXISTS (SELECT 1 FROM series_items si WHERE si.audio_id = youtube_videos.id)"
+
 	var topPopularRaw []domain.Audio
 	if err := h.db.Model(&domain.Audio{}).
 		Preload("Category").
 		Select(catalogAudioSelectColumns).
+		Where(notInSeriesCond).
 		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
 		Order("COALESCE(vp.v_cnt, 0) DESC, youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
 		Limit(3).
@@ -213,6 +241,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		Preload("Category").
 		Select(catalogAudioSelectColumns).
 		Where("youtube_videos.duration_seconds > 0").
+		Where(notInSeriesCond).
 		Order("youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
 		Limit(20).
 		Find(&marathonRaw).Error; err != nil {
@@ -236,6 +265,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		Joins("LEFT JOIN (SELECT audio_id, COUNT(*) as ep_count FROM episodes GROUP BY audio_id) ep ON ep.audio_id = youtube_videos.id").
 		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
 		Where("TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, '')) != ''").
+		Where(notInSeriesCond).
 		Scan(&aggRows).Error; err != nil {
 		response.Internal(c, "Lỗi truy vấn danh sách series và tác giả: "+err.Error())
 		return
@@ -354,11 +384,82 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		topAuthors = topAuthors[:15]
 	}
 
+	var activeSeries []domain.Series
+	if h.db.Model(&domain.Series{}).
+		Preload("Category").
+		Where("series.status = ?", domain.StatusActive).
+		Order("series.updated_at DESC, series.id DESC").
+		Limit(30).
+		Find(&activeSeries).Error == nil && len(activeSeries) > 0 {
+		sIDs := lo.Map(activeSeries, func(s domain.Series, _ int) uint { return s.ID })
+		var sItems []domain.SeriesItem
+		h.db.Where("series_id IN ?", sIDs).Order("sort_order ASC, id ASC").Find(&sItems)
+		sAudioIDs := lo.Map(sItems, func(it domain.SeriesItem, _ int) uint { return it.AudioID })
+		sAudioMap := make(map[uint]domain.Audio)
+		sEpCountMap := make(map[uint]int)
+		if len(sAudioIDs) > 0 {
+			var sAudios []domain.Audio
+			h.db.Select("id, author_name, thumbnail_url, duration_seconds, status").
+				Where("id IN ? AND status = ?", sAudioIDs, domain.StatusActive).
+				Find(&sAudios)
+			sAudioMap = lo.KeyBy(sAudios, func(a domain.Audio) uint { return a.ID })
+			type sEpRow struct {
+				AudioID uint
+				Cnt     int
+			}
+			var sEpRows []sEpRow
+			h.db.Model(&domain.Episode{}).Select("audio_id, COUNT(*) as cnt").Where("audio_id IN ?", sAudioIDs).Group("audio_id").Scan(&sEpRows)
+			for _, r := range sEpRows {
+				sEpCountMap[r.AudioID] = r.Cnt
+			}
+		}
+		sItemsBySeries := lo.GroupBy(sItems, func(it domain.SeriesItem) uint { return it.SeriesID })
+		filteredSeries := make([]domain.Series, 0, len(activeSeries))
+		for _, s := range activeSeries {
+			itemsForS := sItemsBySeries[s.ID]
+			parts, totalEps, totalDur := 0, 0, 0
+			for _, it := range itemsForS {
+				aud, ok := sAudioMap[it.AudioID]
+				if !ok {
+					continue
+				}
+				parts++
+				totalDur += aud.TotalDurationSeconds
+				ec := sEpCountMap[aud.ID]
+				if ec <= 0 {
+					ec = 1
+				}
+				totalEps += ec
+				if s.ThumbnailURL == "" && aud.ThumbnailURL != "" {
+					s.ThumbnailURL = aud.ThumbnailURL
+				}
+				if s.Author == "" && aud.Author != "" {
+					s.Author = aud.Author
+				}
+			}
+			if parts == 0 {
+				continue
+			}
+			if s.Category != nil {
+				s.CategoryName = s.Category.Name
+			}
+			s.TotalParts = parts
+			s.TotalEpisodes = totalEps
+			s.TotalDurationSeconds = totalDur
+			s.FormattedDuration = logic.FormatDuration(totalDur)
+			filteredSeries = append(filteredSeries, s)
+		}
+		activeSeries = filteredSeries
+	} else {
+		activeSeries = []domain.Series{}
+	}
+
 	c.Header("Cache-Control", "public, max-age=10, must-revalidate")
 	response.OK(c, HomeSummaryResponse{
 		TopPopular:       hydrateSlice(topPopularRaw),
 		MarathonPicks:    hydrateSlice(marathonRaw),
 		SeriesCandidates: hydrateSlice(seriesRaw),
+		SeriesList:       activeSeries,
 		TopAuthors:       topAuthors,
 	}, nil)
 }
@@ -432,6 +533,10 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		query = query.Joins("JOIN audio_tags ON audio_tags.audio_id = youtube_videos.id").
 			Joins("JOIN tags ON tags.id = audio_tags.tag_id").
 			Where("tags.name = ? OR tags.slug = ?", tag, tag)
+	}
+
+	if c.Query("excludeSeries") == "true" {
+		query = query.Where("NOT EXISTS (SELECT 1 FROM series_items si WHERE si.audio_id = youtube_videos.id)")
 	}
 
 	// Lọc trạng thái tại tầng SQL (Triệt tiêu việc duyệt vòng lặp trên RAM và chống nhân bản bản ghi)
@@ -1145,6 +1250,40 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 		if len(tagsToAdd) > 0 {
 			if err := tx.Model(&newAudio).Association("Tags").Append(tagsToAdd); err != nil {
 				return err
+			}
+		}
+
+		// Tùy chọn gắn ngay vào Bộ truyện (nếu User/Admin chọn hoặc tạo mới lúc import)
+		if req.SeriesID != nil && *req.SeriesID > 0 {
+			var targetSeries domain.Series
+			if err := tx.First(&targetSeries, *req.SeriesID).Error; err == nil {
+				if currentUser.Role == domain.RoleAdmin || targetSeries.CreatedBy == currentUser.ID {
+					var maxOrd int
+					tx.Model(&domain.SeriesItem{}).Where("series_id = ?", targetSeries.ID).Select("COALESCE(MAX(sort_order), 0)").Scan(&maxOrd)
+					_ = tx.Create(&domain.SeriesItem{
+						SeriesID:  targetSeries.ID,
+						AudioID:   newAudio.ID,
+						SortOrder: maxOrd + 1,
+					}).Error
+				}
+			}
+		} else if trimmedSeriesTitle := strings.TrimSpace(req.SeriesTitle); trimmedSeriesTitle != "" {
+			newS := domain.Series{
+				Title:        trimmedSeriesTitle,
+				Slug:         logic.FormatSlug(trimmedSeriesTitle),
+				Author:       newAudio.Author,
+				ThumbnailURL: newAudio.ThumbnailURL,
+				CategoryID:   newAudio.CategoryID,
+				Status:       domain.StatusActive,
+				IsVIPOnly:    isVIPOnly,
+				CreatedBy:    currentUser.ID,
+			}
+			if err := tx.Create(&newS).Error; err == nil {
+				_ = tx.Create(&domain.SeriesItem{
+					SeriesID:  newS.ID,
+					AudioID:   newAudio.ID,
+					SortOrder: 1,
+				}).Error
 			}
 		}
 
