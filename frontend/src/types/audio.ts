@@ -13,8 +13,11 @@ export interface Episode {
   isVip?: boolean;
 }
 
+export type AudioSourceType = 'youtube' | 'tiktok';
+
 export interface AudioItem {
   id: number;
+  sourceType?: AudioSourceType;
   youtubeVideoId: string;
   youtubeUrl: string;
   title: string;
@@ -66,6 +69,7 @@ export interface AudioFilter {
   fields?: 'lite' | 'catalog';
   all?: boolean;
   excludeSeries?: boolean;
+  sourceType?: AudioSourceType | 'all' | '';
 }
 
 export interface SuggestedTag {
@@ -86,7 +90,9 @@ export interface StoryClassification {
 }
 
 export interface YouTubePreviewData {
+  sourceType?: AudioSourceType;
   videoId: string;
+  canonicalUrl?: string;
   title: string;
   author: string;
   durationSeconds: number;

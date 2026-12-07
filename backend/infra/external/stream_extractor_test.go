@@ -253,3 +253,24 @@ func TestIsHLSManifestStreamAndInnertubeSkipsHLS(t *testing.T) {
 		t.Fatalf("expected HLS itag 233 to be skipped in favor of direct HTTPS itag 139, got %+v", selected)
 	}
 }
+
+func TestTikTokValidationAndInnertubeSkip(t *testing.T) {
+	if !external.ValidateVideoID("tt_7345678901234567890") {
+		t.Fatalf("expected prefixed TikTok video ID to be accepted by ValidateVideoID")
+	}
+	if external.ValidateVideoID("tt_abc123") {
+		t.Fatalf("expected non-numeric TikTok video ID to be rejected")
+	}
+	if !external.IsTikTokStream("tt_7345678901234567890", external.StreamExtractOptions{}) {
+		t.Fatalf("expected tt_ prefixed ID to be recognized as TikTok stream")
+	}
+
+	innertube := external.NewInnertubeStreamExtractor(time.Hour)
+	_, err := innertube.ExtractWithOptions(context.Background(), "tt_7345678901234567890", external.StreamExtractOptions{
+		SourceType: "tiktok",
+		SourceURL:  "https://www.tiktok.com/@a/video/7345678901234567890",
+	})
+	if err == nil {
+		t.Fatalf("expected InnertubeStreamExtractor to skip TikTok stream with error")
+	}
+}

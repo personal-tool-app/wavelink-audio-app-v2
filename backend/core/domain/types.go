@@ -21,7 +21,20 @@ const (
 	StreamStatusUnknown = "UNKNOWN"
 	StreamStatusOK      = "OK"
 	StreamStatusFailed  = "FAILED"
+
+	SourceTypeYouTube = "youtube"
+	SourceTypeTikTok  = "tiktok"
 )
+
+// NormalizeSourceType returns a canonical media source type ("youtube" or "tiktok").
+func NormalizeSourceType(raw string) string {
+	switch raw {
+	case SourceTypeTikTok, "TIKTOK", "TikTok":
+		return SourceTypeTikTok
+	default:
+		return SourceTypeYouTube
+	}
+}
 
 // User Entity
 type User struct {
@@ -64,10 +77,11 @@ type Tag struct {
 	CreatedAt time.Time `json:"createdAt"`
 }
 
-// Audio Entity (YouTube Video)
+// Audio Entity (YouTube / TikTok Video Audio)
 type Audio struct {
 	ID                   uint       `json:"id" gorm:"primaryKey"`
-	YoutubeVideoID       string     `json:"youtubeVideoId" gorm:"column:youtube_video_id;size:20;uniqueIndex;not null"`
+	SourceType           string     `json:"sourceType" gorm:"column:source_type;size:20;default:'youtube';index"`
+	YoutubeVideoID       string     `json:"youtubeVideoId" gorm:"column:youtube_video_id;size:64;uniqueIndex;not null"`
 	YoutubeURL           string     `json:"youtubeUrl" gorm:"column:youtube_url;size:500;not null"`
 	Title                string     `json:"title" gorm:"size:255;not null;index"`
 	Description          string     `json:"description" gorm:"type:text"`
@@ -107,6 +121,18 @@ type Audio struct {
 	SeriesID             uint     `json:"seriesId,omitempty" gorm:"-"`
 	SeriesTitle          string   `json:"seriesTitle,omitempty" gorm:"-"`
 	SeriesOrder          int      `json:"seriesOrder,omitempty" gorm:"-"`
+}
+
+// EffectiveSourceType resolves the canonical source type for an audio record,
+// inferring "tiktok" if the stored video ID carries the "tt_" prefix.
+func (a Audio) EffectiveSourceType() string {
+	if a.SourceType == SourceTypeTikTok {
+		return SourceTypeTikTok
+	}
+	if len(a.YoutubeVideoID) > 3 && a.YoutubeVideoID[:3] == "tt_" {
+		return SourceTypeTikTok
+	}
+	return SourceTypeYouTube
 }
 
 // Series Entity (Bộ truyện gom nhiều YouTube Audio theo thứ tự)

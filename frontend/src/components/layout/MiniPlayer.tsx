@@ -13,7 +13,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
 import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
-import { formatTime } from '@/lib/utils';
+import { formatTime, handleImageFallback } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 
 const RED_START_PX = 24;
@@ -269,6 +269,7 @@ export const MiniPlayer: React.FC = React.memo(() => {
               alt={currentAudio.title}
               width={48}
               height={48}
+              onError={(e) => handleImageFallback(e, currentAudio.thumbnailUrl)}
               className="w-full h-full object-cover"
             />
             {isPlaying && (

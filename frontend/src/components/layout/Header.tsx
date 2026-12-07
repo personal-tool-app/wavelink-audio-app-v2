@@ -8,7 +8,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { useUnreadNotificationCount } from '@/hooks/useNotifications';
 import { useScrollDirection } from '@/hooks/useScrollDirection';
-import { extractYouTubeId } from '@/lib/utils';
+import { extractYouTubeId, extractTikTokId, isTikTokUrl } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 import { extractYouTubeTimestamp } from '@/lib/youtubeSync';
 import { api } from '@/services/api';
@@ -33,20 +33,24 @@ export const Header: React.FC = React.memo(() => {
     }
 
     const ytId = extractYouTubeId(trimmed);
-    if (ytId) {
-      const ytTime = extractYouTubeTimestamp(trimmed);
-      try {
-        const found = await api.audio.getAudios({ search: ytId }, isLive);
-        const matched = found.find((a) => a.youtubeVideoId === ytId) || found[0];
-        setQuickQuery('');
-        if (matched) {
-          navigate(
-            buildPlayerPath(matched, ytTime && ytTime > 0 ? { t: ytTime } : undefined)
-          );
-          return;
+    const ttId = extractTikTokId(trimmed);
+    if (ytId || ttId || isTikTokUrl(trimmed)) {
+      const targetId = ytId || ttId;
+      const ytTime = ytId ? extractYouTubeTimestamp(trimmed) : null;
+      if (targetId) {
+        try {
+          const found = await api.audio.getAudios({ search: targetId }, isLive);
+          const matched = found.find((a) => a.youtubeVideoId === targetId) || found[0];
+          setQuickQuery('');
+          if (matched) {
+            navigate(
+              buildPlayerPath(matched, ytTime && ytTime > 0 ? { t: ytTime } : undefined)
+            );
+            return;
+          }
+        } catch {
+          // Fallback to upload route with full pasted URL
         }
-      } catch {
-        // Fallback to upload route with full pasted YouTube URL
       }
       setQuickQuery('');
       navigate(`/upload?url=${encodeURIComponent(trimmed)}`);
@@ -87,8 +91,8 @@ export const Header: React.FC = React.memo(() => {
             type="search"
             value={quickQuery}
             onChange={(e) => setQuickQuery(e.target.value)}
-            aria-label="Tìm audio, sách nói, tác giả hoặc link YouTube"
-            placeholder="Tìm audio, sách nói, tác giả, link YouTube..."
+            aria-label="Tìm audio, sách nói, tác giả hoặc link YouTube / TikTok"
+            placeholder="Tìm audio, sách nói, tác giả, link YouTube / TikTok..."
             className="input-comic pl-9 pr-16 py-1.5 text-xs h-9"
           />
           <button

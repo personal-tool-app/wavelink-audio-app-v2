@@ -37,6 +37,8 @@ import {
   Copy,
   ClipboardPaste,
   Signal,
+  Repeat,
+  ExternalLink,
 } from 'lucide-react';
 import { useAudio, useToggleFavorite } from '@/hooks/useAudio';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -48,7 +50,7 @@ import { Modal } from '@/components/ui/Modal';
 import { Slider } from '@/components/ui/Slider';
 import { Equalizer } from '@/components/ui/Equalizer';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
-import { formatTime } from '@/lib/utils';
+import { formatTime, getAudioSourceType, handleImageFallback } from '@/lib/utils';
 import { formatEpisodeListTitle } from '@/lib/playbackContext';
 import { readLocalProgressSnapshot } from '@/lib/progressSnapshot';
 import { toast } from '@/components/ui/Toast';
@@ -395,6 +397,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     sleepTimerMinutes,
     sleepTimerEndTimestamp,
     isSeekLocked,
+    autoPlayNext,
     play,
     pause,
     resume,
@@ -408,6 +411,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     setSleepTimer,
     setSleepTimerEndOfEpisode,
     toggleSeekLock,
+    toggleAutoPlayNext,
   } = usePlayerStore(
     useShallow((s) => ({
       currentAudio: s.currentAudio,
@@ -426,6 +430,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       sleepTimerMinutes: s.sleepTimerMinutes,
       sleepTimerEndTimestamp: s.sleepTimerEndTimestamp,
       isSeekLocked: s.isSeekLocked,
+      autoPlayNext: s.autoPlayNext,
       play: s.play,
       pause: s.pause,
       resume: s.resume,
@@ -439,6 +444,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       setSleepTimer: s.setSleepTimer,
       setSleepTimerEndOfEpisode: s.setSleepTimerEndOfEpisode,
       toggleSeekLock: s.toggleSeekLock,
+      toggleAutoPlayNext: s.toggleAutoPlayNext,
     }))
   );
 
@@ -945,7 +951,11 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   const handleRefreshMetadata = async () => {
     setIsRefreshing(true);
     try {
-      toast.info('Đang làm mới thông tin từ YouTube...');
+      toast.info(
+        getAudioSourceType(audio) === 'tiktok'
+          ? 'Đang làm mới thông tin từ TikTok...'
+          : 'Đang làm mới thông tin từ YouTube...'
+      );
       await api.audio.refreshAudio(audio.id);
       queryClient.invalidateQueries({ queryKey: ['audio', audio.id] });
       toast.success('Đã cập nhật dữ liệu mới nhất!');
@@ -1207,6 +1217,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 alt={audio.title}
                 width={640}
                 height={360}
+                onError={(e) => handleImageFallback(e, audio.thumbnailUrl)}
                 {...({ fetchpriority: 'high' } as Record<string, string>)}
                 decoding="sync"
               />
@@ -1279,25 +1290,41 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   Tác giả: <strong className="text-[var(--ink-primary)]">{audio.author || 'Chưa rõ'}</strong>
                 </span>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    data-testid="open-yt-sync-btn"
-                    onClick={() => setIsYtSyncModalOpen(true)}
-                    className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#3A86FF] whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
-                    title="Đồng bộ mốc thời gian nghe hai chiều giữa YouTube và WaveLink"
-                  >
-                    <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
-                    <span>Đồng bộ YT</span>
-                  </button>
-                  {audio.youtubeVideoId && (
-                    <PlayerYouTubeBadgeLink
-                      youtubeVideoId={audio.youtubeVideoId}
-                      activeEp={activeEp}
-                      isTargetAudioPlaying={isTargetAudioPlaying}
-                      fallbackPosition={fallbackPosition}
-                      mutedBtnClass={MUTED_CONTROL_BTN_CLASS}
-                      onSyncAndPause={(posNow, pctNow) => handleOpenYouTubeSynced(posNow, pctNow)}
-                    />
+                  {getAudioSourceType(audio) === 'tiktok' ? (
+                    <a
+                      href={audio.youtubeUrl || `https://www.tiktok.com/`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="open-tiktok-source-link"
+                      className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#3A86FF] whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
+                      title="Mở video gốc trên TikTok"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+                      <span>TikTok</span>
+                    </a>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="open-yt-sync-btn"
+                        onClick={() => setIsYtSyncModalOpen(true)}
+                        className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#3A86FF] whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
+                        title="Đồng bộ mốc thời gian nghe hai chiều giữa YouTube và WaveLink"
+                      >
+                        <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+                        <span>Đồng bộ YT</span>
+                      </button>
+                      {audio.youtubeVideoId && (
+                        <PlayerYouTubeBadgeLink
+                          youtubeVideoId={audio.youtubeVideoId}
+                          activeEp={activeEp}
+                          isTargetAudioPlaying={isTargetAudioPlaying}
+                          fallbackPosition={fallbackPosition}
+                          mutedBtnClass={MUTED_CONTROL_BTN_CLASS}
+                          onSyncAndPause={(posNow, pctNow) => handleOpenYouTubeSynced(posNow, pctNow)}
+                        />
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -1535,10 +1562,10 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
               </div>
             ) : null}
 
-            {getAudioEngineMode() === 'stream' && (
-              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-black/10 dark:border-white/10 text-[11px]">
-                {isTargetAudioPlaying && activeEngine === 'youtube' ? (
-                  <>
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-black/10 dark:border-white/10 text-[11px] flex-wrap">
+              {getAudioEngineMode() === 'stream' ? (
+                isTargetAudioPlaying && activeEngine === 'youtube' && getAudioSourceType(audio) !== 'tiktok' ? (
+                  <div className="flex items-center gap-2 flex-wrap">
                     <span
                       data-testid="player-engine-status-badge"
                       className="inline-flex items-center gap-1.5 font-extrabold text-[#D97706] dark:text-[#FBBF24]"
@@ -1555,7 +1582,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                       <RefreshCw className="w-3 h-3" strokeWidth={2.5} />
                       <span>Chuyển lại Audio</span>
                     </button>
-                  </>
+                  </div>
                 ) : (
                   <span
                     data-testid="player-engine-status-badge"
@@ -1563,12 +1590,43 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   >
                     <Signal className="w-3.5 h-3.5 text-[#2A9D8F] shrink-0" strokeWidth={2.5} />
                     <span>
-                      {STREAM_QUALITY_OPTIONS[getEffectiveStreamQuality(hasHighQualityAccess(user))].playerBadgeText}
+                      {getAudioSourceType(audio) === 'tiktok'
+                        ? 'TikTok Direct Audio'
+                        : STREAM_QUALITY_OPTIONS[getEffectiveStreamQuality(hasHighQualityAccess(user))].playerBadgeText}
                     </span>
                   </span>
-                )}
-              </div>
-            )}
+                )
+              ) : (
+                <span />
+              )}
+
+              <button
+                type="button"
+                data-testid="player-autoplay-toggle-btn"
+                aria-pressed={autoPlayNext}
+                onClick={() => {
+                  const nextVal = toggleAutoPlayNext();
+                  toast.info(
+                    nextVal
+                      ? 'Đã bật Tự động chuyển tập khi hết tập'
+                      : 'Đã tắt Tự động chuyển tập — sẽ dừng khi hết tập hiện tại'
+                  );
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-black transition-colors cursor-pointer shrink-0 ${
+                  autoPlayNext
+                    ? 'bg-[#2A9D8F]/15 text-[#2A9D8F] border-[#2A9D8F]/50'
+                    : 'bg-[var(--surface-muted)] text-[var(--ink-muted)] border-[var(--border-ink)]/25'
+                }`}
+                title={
+                  autoPlayNext
+                    ? 'Đang bật tự động chuyển sang tập/phần tiếp theo'
+                    : 'Đang tắt tự động chuyển tập — audio sẽ ngừng khi hết tập'
+                }
+              >
+                <Repeat className="w-3 h-3 shrink-0" strokeWidth={2.5} />
+                <span>Tự chuyển tập: {autoPlayNext ? 'Bật' : 'Tắt'}</span>
+              </button>
+            </div>
           </div>
 
           {/* 3A. Mốc nghe gần nhất (UI Card độc lập) */}
@@ -1690,7 +1748,11 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
               onClick={handleRefreshMetadata}
               disabled={isRefreshing}
               className="btn-comic text-[11px] h-8 px-2.5 shrink-0 whitespace-nowrap"
-              title="Đồng bộ lại thông tin từ YouTube"
+              title={
+                getAudioSourceType(audio) === 'tiktok'
+                  ? 'Đồng bộ lại thông tin từ TikTok'
+                  : 'Đồng bộ lại thông tin từ YouTube'
+              }
             >
               <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`} />
               <span className="hidden sm:inline">Refresh</span>

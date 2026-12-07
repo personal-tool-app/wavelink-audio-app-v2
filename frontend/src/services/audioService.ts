@@ -2,7 +2,14 @@ import axios from 'axios';
 import { axiosClient } from '@/lib/axiosClient';
 import { AudioItem, AudioFilter, HomeSummaryData, YouTubePreviewData, ImportYouTubePayload, ImportResult, ImportQuota, User, StreamTokenResponse, StreamQuality, StoryClassification } from '@/types';
 import { localDb, isMockAudio } from './localDb';
-import { extractYouTubeId, formatTime, formatDuration } from '@/lib/utils';
+import {
+  extractYouTubeId,
+  extractTikTokId,
+  detectMediaSource,
+  getAudioSourceType,
+  formatTime,
+  formatDuration,
+} from '@/lib/utils';
 import { slugifyVietnamese } from '@/lib/slug';
 import { classifyStoryMetadata, ClassifyStoryInput } from '@/lib/storyClassifier';
 import { guestSessionService } from './guestSessionService';
@@ -27,12 +34,13 @@ export function buildAudioListMetaKey(
   currentUserId?: number | string | null
 ): string {
   const normalizedSearch = filter.search
-    ? extractYouTubeId(filter.search) || filter.search
+    ? extractYouTubeId(filter.search) || extractTikTokId(filter.search) || filter.search
     : '';
   return JSON.stringify({
     search: normalizedSearch,
     categoryId: filter.categoryId ?? null,
     status: filter.status ?? null,
+    sourceType: filter.sourceType && filter.sourceType !== 'all' ? filter.sourceType : '',
     my: Boolean(filter.my || filter.status === 'my'),
     userId: filter.userId ? String(filter.userId) : filter.createdBy ? String(filter.createdBy) : '',
     tag: filter.tag || '',
@@ -202,7 +210,7 @@ export const audioService = {
   async getAudios(filter: AudioFilter = {}, isLive = true, currentUserId?: number): Promise<AudioItem[]> {
     const token = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null;
     const normalizedSearch = filter.search
-      ? extractYouTubeId(filter.search) || filter.search
+      ? extractYouTubeId(filter.search) || extractTikTokId(filter.search) || filter.search
       : '';
 
     if (isLive) {
@@ -230,6 +238,9 @@ export const audioService = {
         else if (filter.createdBy) params.append('createdBy', String(filter.createdBy));
         if (filter.sort) params.append('sort', filter.sort);
         if (filter.excludeSeries) params.append('excludeSeries', 'true');
+        if (filter.sourceType && filter.sourceType !== 'all') {
+          params.append('sourceType', filter.sourceType);
+        }
 
         const res = await axiosClient.get<{
           success: boolean;
@@ -299,6 +310,9 @@ export const audioService = {
     }
     if (filter.tag) {
       list = list.filter((a) => a.tags && a.tags.includes(filter.tag!));
+    }
+    if (filter.sourceType && filter.sourceType !== 'all') {
+      list = list.filter((a) => getAudioSourceType(a) === filter.sourceType);
     }
     if (filter.status === 'listening') {
       list = list.filter((a) => (a.progressPercent || 0) > 0 && (a.progressPercent || 0) < 95);
@@ -484,8 +498,9 @@ export const audioService = {
   },
 
   async previewYouTube(url: string, isLive = true): Promise<YouTubePreviewData | null> {
-    const videoId = extractYouTubeId(url);
-    if (!videoId) return null;
+    const source = detectMediaSource(url);
+    if (!source) return null;
+    const videoId = source === 'youtube' ? extractYouTubeId(url) : extractTikTokId(url);
 
     if (isLive) {
       try {
@@ -493,13 +508,21 @@ export const audioService = {
           `/audios/preview-youtube?url=${encodeURIComponent(url)}`
         );
         if (res.data.success && res.data.data && res.data.data.title) {
+          const resolvedSource = res.data.data.sourceType || source;
+          const resolvedId = res.data.data.videoId || videoId || '';
           return {
-            videoId: res.data.data.videoId || videoId,
+            sourceType: resolvedSource,
+            videoId: resolvedId,
+            canonicalUrl: res.data.data.canonicalUrl,
             title: res.data.data.title,
-            author: res.data.data.author || 'YouTube Creator',
+            author: res.data.data.author || (resolvedSource === 'tiktok' ? 'TikTok Creator' : 'YouTube Creator'),
             durationSeconds: res.data.data.durationSeconds || 0,
             formattedDuration: res.data.data.formattedDuration || '',
-            thumbnailUrl: res.data.data.thumbnailUrl || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+            thumbnailUrl:
+              res.data.data.thumbnailUrl ||
+              (resolvedSource === 'youtube' && resolvedId
+                ? `https://img.youtube.com/vi/${resolvedId}/hqdefault.jpg`
+                : '/wavelink-icon.png'),
             description: res.data.data.description,
             keywords: res.data.data.keywords,
             classification: res.data.data.classification,
@@ -507,11 +530,18 @@ export const audioService = {
         }
       } catch (err: unknown) {
         const apiErr = err as { status?: number; message?: string };
-        if (apiErr.status === 400 || (apiErr.message && (apiErr.message.includes('không tồn tại') || apiErr.message.includes('không thể phát')))) {
+        if (apiErr.status === 400 || (apiErr.message && (apiErr.message.includes('không tồn tại') || apiErr.message.includes('không thể phát') || apiErr.message.includes('không thể lấy thông tin')))) {
+          throw err;
+        }
+        if (source === 'tiktok') {
           throw err;
         }
         console.warn('previewYouTube live backend failed, fallback to noembed', err);
       }
+    }
+
+    if (source === 'tiktok') {
+      throw new Error('Không thể lấy thông tin video TikTok ở chế độ ngoại tuyến. Vui lòng kết nối máy chủ.');
     }
 
     try {
@@ -520,7 +550,8 @@ export const audioService = {
         const json = await res.json();
         if (json.title && !json.error) {
           return {
-            videoId,
+            sourceType: 'youtube',
+            videoId: videoId!,
             title: json.title,
             author: json.author_name || 'YouTube Creator',
             durationSeconds: 0,
@@ -617,8 +648,9 @@ export const audioService = {
   },
 
   async importYouTube(payload: ImportYouTubePayload, isLive = true, currentUserId?: number): Promise<ImportResult> {
-    const videoId = extractYouTubeId(payload.url);
-    if (!videoId) throw new Error('URL YouTube không hợp lệ!');
+    const source = detectMediaSource(payload.url);
+    if (!source) throw new Error('URL không hợp lệ (hỗ trợ liên kết YouTube hoặc TikTok)!');
+    const videoId = source === 'youtube' ? extractYouTubeId(payload.url) : extractTikTokId(payload.url);
 
     const duration = payload.durationSeconds && payload.durationSeconds > 0 ? payload.durationSeconds : 0;
     const blockSize = payload.blockSizeSeconds || 14400;
@@ -648,11 +680,14 @@ export const audioService = {
           const duplicate = Boolean(raw.duplicate);
           return { duplicate, audio };
         } else {
-          throw new Error(res.data.error?.message || 'Lỗi nhập URL YouTube');
+          throw new Error(res.data.error?.message || 'Lỗi nhập URL');
         }
       } catch (err: unknown) {
         const apiErr = err as { status?: number; message?: string; name?: string };
-        if (apiErr.status === 400 || (apiErr.message && (apiErr.message.includes('không tồn tại') || apiErr.message.includes('không thể phát')))) {
+        if (apiErr.status === 400 || (apiErr.message && (apiErr.message.includes('không tồn tại') || apiErr.message.includes('không thể phát') || apiErr.message.includes('không thể lấy thông tin')))) {
+          throw err;
+        }
+        if (source === 'tiktok') {
           throw err;
         }
         const msg = (err as Error).message || '';
@@ -663,6 +698,10 @@ export const audioService = {
         console.warn('importYouTube live API error, fallback to local:', err);
         if (!isQuotaErr && msg && !msg.includes('Network Error') && !msg.includes('timeout')) throw err;
       }
+    }
+
+    if (source === 'tiktok' || !videoId) {
+      throw new Error('Import TikTok yêu cầu kết nối trực tuyến tới máy chủ.');
     }
 
     // Local fallback

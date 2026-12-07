@@ -15,7 +15,9 @@ import (
 )
 
 type YouTubeMetadata struct {
+	SourceType        string   `json:"sourceType,omitempty"`
 	VideoID           string   `json:"videoId"`
+	CanonicalURL      string   `json:"canonicalUrl,omitempty"`
 	Title             string   `json:"title"`
 	Author            string   `json:"author"`
 	ThumbnailURL      string   `json:"thumbnailUrl"`

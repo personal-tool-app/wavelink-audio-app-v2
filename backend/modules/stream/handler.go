@@ -193,7 +193,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := h.doUpstream(r.Context(), r.Method, info.URL, rangeSpec.UpstreamHeader)
+	resp, err := h.doUpstream(r.Context(), r.Method, info, rangeSpec.UpstreamHeader)
 	if err == nil && (resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone) {
 		_ = resp.Body.Close()
 		h.stats.Upstream403Count.Add(1)
@@ -214,7 +214,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid range after refresh", http.StatusBadRequest)
 			return
 		}
-		resp, err = h.doUpstream(r.Context(), r.Method, info.URL, rangeSpec.UpstreamHeader)
+		resp, err = h.doUpstream(r.Context(), r.Method, info, rangeSpec.UpstreamHeader)
 	}
 
 	if err != nil {
@@ -272,12 +272,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) doUpstream(ctx context.Context, method, upstreamURL, rangeHeader string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, upstreamURL, nil)
+func (h *Handler) doUpstream(ctx context.Context, method string, info *external.AudioStreamInfo, rangeHeader string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, info.URL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", defaultUpstreamUserAgent)
+	for k, v := range info.HTTPHeaders {
+		if strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
+		}
+	}
 	if rangeHeader != "" {
 		req.Header.Set("Range", rangeHeader)
 	}

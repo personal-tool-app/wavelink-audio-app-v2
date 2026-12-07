@@ -164,6 +164,41 @@ export function extractYouTubeId(url: string): string | null {
   return match ? match[1] : null;
 }
 
+export function isTikTokUrl(url: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (/^tt_\d{10,25}$/i.test(trimmed)) return true;
+  return /^(?:https?:\/\/)?(?:www\.|m\.|vm\.|vt\.)?tiktok\.com\//i.test(trimmed);
+}
+
+export function extractTikTokId(url: string): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (/^tt_\d{10,25}$/i.test(trimmed)) return trimmed;
+  const fullMatch = trimmed.match(/(?:https?:\/\/)?(?:www\.|m\.)?tiktok\.com\/(?:@[^/]+\/)?video\/(\d{10,25})/i);
+  if (fullMatch) return `tt_${fullMatch[1]}`;
+  const mobileMatch = trimmed.match(/(?:https?:\/\/)?m\.tiktok\.com\/v\/(\d{10,25})(?:\.html)?/i);
+  if (mobileMatch) return `tt_${mobileMatch[1]}`;
+  return null;
+}
+
+export function detectMediaSource(url: string): 'youtube' | 'tiktok' | null {
+  if (!url) return null;
+  if (extractYouTubeId(url)) return 'youtube';
+  if (isTikTokUrl(url)) return 'tiktok';
+  return null;
+}
+
+export function getAudioSourceType(
+  audio?: { sourceType?: string; youtubeVideoId?: string; youtubeUrl?: string } | null
+): 'youtube' | 'tiktok' {
+  if (!audio) return 'youtube';
+  if (audio.sourceType === 'tiktok') return 'tiktok';
+  if (audio.youtubeVideoId && /^tt_\d{10,25}$/i.test(audio.youtubeVideoId)) return 'tiktok';
+  if (audio.youtubeUrl && isTikTokUrl(audio.youtubeUrl)) return 'tiktok';
+  return 'youtube';
+}
+
 /**
  * Downsizes oversized YouTube maxresdefault/sddefault thumbnails to hqdefault for small cards
  * to reduce image payload on listing pages without altering hqdefault/mqdefault URLs.

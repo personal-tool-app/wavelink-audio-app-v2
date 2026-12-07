@@ -167,6 +167,13 @@ func AutoMigrate(db *gorm.DB) error {
 	if !m.HasColumn(&domain.Audio{}, "audio_mime") {
 		_ = m.AddColumn(&domain.Audio{}, "audio_mime")
 	}
+	if !m.HasColumn(&domain.Audio{}, "source_type") {
+		_ = m.AddColumn(&domain.Audio{}, "source_type")
+	}
+	db.Model(&domain.Audio{}).Where("source_type = '' OR source_type IS NULL").Update("source_type", domain.SourceTypeYouTube)
+	if db.Dialector.Name() == "mysql" {
+		_ = db.Exec("ALTER TABLE youtube_videos MODIFY COLUMN youtube_video_id VARCHAR(64) NOT NULL").Error
+	}
 	if !m.HasColumn(&domain.NotificationPreference{}, "external_audio") {
 		_ = m.AddColumn(&domain.NotificationPreference{}, "external_audio")
 	}

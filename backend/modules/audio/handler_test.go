@@ -1106,3 +1106,97 @@ func TestGetHomeSummary_IncludesSeriesListWithViewCountAndExcludesGroupedAudios(
 		t.Fatalf("unexpected seriesList stats: %+v", got)
 	}
 }
+
+func TestListAudios_FilterBySourceTypeAndTikTokStreamToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("sqlite open failed: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	ytAudio := domain.Audio{
+		SourceType:           domain.SourceTypeYouTube,
+		YoutubeVideoID:       "ytFilter001",
+		YoutubeURL:           "https://www.youtube.com/watch?v=ytFilter001",
+		Title:                "Truyện YouTube",
+		Author:               "Kênh YT",
+		TotalDurationSeconds: 1800,
+		Status:               domain.StatusActive,
+	}
+	ttAudio := domain.Audio{
+		SourceType:           domain.SourceTypeTikTok,
+		YoutubeVideoID:       "tt_7345678901234567890",
+		YoutubeURL:           "https://www.tiktok.com/@audio/video/7345678901234567890",
+		Title:                "Truyện TikTok",
+		Author:               "Kênh TikTok",
+		TotalDurationSeconds: 180,
+		Status:               domain.StatusActive,
+	}
+	db.Create(&ytAudio)
+	db.Create(&ttAudio)
+	db.Create(&domain.Episode{AudioID: ttAudio.ID, EpisodeNumber: 1, Title: "Tập 1", StartSeconds: 0, EndSeconds: 180, DurationSeconds: 180})
+
+	tokens := stream.NewTokenManager("test-tt-token-secret")
+	h := audio.NewHandler(db)
+	h.ConfigureStream(tokens, nil, nil, "http://stream.local", time.Hour)
+
+	r := gin.New()
+	r.GET("/api/v1/audios", h.ListAudios)
+	r.POST("/api/v1/audios/:id/stream-token", h.CreateStreamToken)
+
+	// 1. Filter tiktok
+	reqTT := httptest.NewRequest(http.MethodGet, "/api/v1/audios?sourceType=tiktok&all=true", nil)
+	wTT := httptest.NewRecorder()
+	r.ServeHTTP(wTT, reqTT)
+	if wTT.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", wTT.Code, wTT.Body.String())
+	}
+	var ttResp struct {
+		Data []domain.Audio `json:"data"`
+	}
+	if err := json.Unmarshal(wTT.Body.Bytes(), &ttResp); err != nil {
+		t.Fatalf("decode failed: %v", err)
+	}
+	if len(ttResp.Data) != 1 || ttResp.Data[0].SourceType != domain.SourceTypeTikTok || ttResp.Data[0].YoutubeVideoID != "tt_7345678901234567890" {
+		t.Fatalf("unexpected tiktok filter response: %+v", ttResp.Data)
+	}
+
+	// 2. Filter youtube
+	reqYT := httptest.NewRequest(http.MethodGet, "/api/v1/audios?sourceType=youtube&all=true", nil)
+	wYT := httptest.NewRecorder()
+	r.ServeHTTP(wYT, reqYT)
+	var ytResp struct {
+		Data []domain.Audio `json:"data"`
+	}
+	_ = json.Unmarshal(wYT.Body.Bytes(), &ytResp)
+	if len(ytResp.Data) != 1 || ytResp.Data[0].YoutubeVideoID != "ytFilter001" {
+		t.Fatalf("unexpected youtube filter response: %+v", ytResp.Data)
+	}
+
+	// 3. Stream token carries signed TikTok SourceType & SourceURL
+	reqTok := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/audios/%d/stream-token", ttAudio.ID), nil)
+	wTok := httptest.NewRecorder()
+	r.ServeHTTP(wTok, reqTok)
+	if wTok.Code != http.StatusOK {
+		t.Fatalf("stream-token failed: %d %s", wTok.Code, wTok.Body.String())
+	}
+	var tokEnv struct {
+		Data struct {
+			StreamToken string `json:"streamToken"`
+			VideoID     string `json:"videoId"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wTok.Body.Bytes(), &tokEnv)
+	claims, err := tokens.Verify(tokEnv.Data.StreamToken, ttAudio.YoutubeVideoID)
+	if err != nil {
+		t.Fatalf("verify stream token failed: %v", err)
+	}
+	if claims.SourceType != domain.SourceTypeTikTok || claims.SourceURL != ttAudio.YoutubeURL {
+		t.Fatalf("expected TikTok claims, got %+v", claims)
+	}
+}

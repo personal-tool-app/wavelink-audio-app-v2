@@ -199,8 +199,11 @@ export const YouTubeEngineHost: React.FC = () => {
                 return;
               }
               // Chỉ kích hoạt khi đang phát tự nhiên và không do người dùng chủ động tắt, dừng hoặc tua/chuyển bài
-              if (currentStore.isPlaying && !currentStore.isExplicitlyPaused && currentStore.currentAudio) {
-                usePlayerStore.setState({ isPlaying: false, isBuffering: false, playbackStatus: 'ended' });
+              if (
+                !currentStore.isExplicitlyPaused &&
+                (currentStore.isPlaying || currentStore.playbackStatus === 'playing' || currentStore.playbackStatus === 'buffering') &&
+                currentStore.currentAudio
+              ) {
                 handleEpisodeComplete();
               }
             }

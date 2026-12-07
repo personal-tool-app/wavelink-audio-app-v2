@@ -513,3 +513,71 @@ func TestStreamHandlerHighTierScalesChunkAndIsolatesCacheVariant(t *testing.T) {
 		t.Fatalf("expected high ETag variant marker, got %q", etagHigh)
 	}
 }
+
+func TestStreamHandlerTikTokTokenAndUpstreamHeaders(t *testing.T) {
+	payload := bytes.Repeat([]byte("TIKTOK_MP4_DATA!"), 32) // 512 bytes
+	var gotReferer, gotUA, gotCookie string
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReferer = r.Header.Get("Referer")
+		gotUA = r.Header.Get("User-Agent")
+		gotCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(payload)-1, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+
+	var capturedOpts external.StreamExtractOptions
+	ext := &stubOptionExtractor{
+		fn: func(ctx context.Context, videoID string, opts external.StreamExtractOptions) (*external.AudioStreamInfo, error) {
+			capturedOpts = opts
+			return &external.AudioStreamInfo{
+				VideoID:       videoID,
+				URL:           upstream.URL,
+				MIME:          "audio/mp4",
+				ContentLength: int64(len(payload)),
+				ExpiresAt:     time.Now().UTC().Add(30 * time.Minute),
+				Source:        "yt-dlp:tiktok",
+				HTTPHeaders: map[string]string{
+					"Referer":    "https://www.tiktok.com/",
+					"User-Agent": "TikTokExtractorUA/1.0",
+					"Cookie":     "tt_chain_token=abc",
+				},
+			}, nil
+		},
+	}
+
+	tokens := stream.NewTokenManager("tiktok-stream-secret")
+	cache := stream.NewURLCache(ext, 30*time.Minute, 50)
+	limiter := stream.NewConcurrencyLimiter(4)
+	h := stream.NewHandler(tokens, cache, limiter, "*", 1024*1024)
+
+	ttVideoID := "tt_7345678901234567890"
+	ttURL := "https://www.tiktok.com/@story/video/7345678901234567890"
+	tok, _, err := tokens.GenerateWithOptions(ttVideoID, 42, 7, "", time.Hour, external.StreamExtractOptions{
+		Quality:    external.StreamQualitySaver,
+		SourceType: "tiktok",
+		SourceURL:  ttURL,
+	})
+	if err != nil {
+		t.Fatalf("token gen failed: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/stream/"+ttVideoID+"?st="+tok, nil)
+	req.Header.Set("Range", "bytes=0-511")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206, got %d: %s", w.Code, w.Body.String())
+	}
+	if capturedOpts.SourceType != "tiktok" || capturedOpts.SourceURL != ttURL {
+		t.Fatalf("extractor did not receive signed TikTok source options: %+v", capturedOpts)
+	}
+	if gotReferer != "https://www.tiktok.com/" || gotUA != "TikTokExtractorUA/1.0" || gotCookie != "tt_chain_token=abc" {
+		t.Fatalf("upstream headers were not forwarded: referer=%q ua=%q cookie=%q", gotReferer, gotUA, gotCookie)
+	}
+}

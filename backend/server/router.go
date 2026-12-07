@@ -145,6 +145,7 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 		}
 		audioHandler.ConfigureStream(streamTokens, streamCache, streamExtractor, cfg.StreamBaseURL, tokenTTL)
 		audioHandler.SetDefaultStreamQuality(cfg.StreamDefaultQuality)
+		audioHandler.ConfigureYtDlp(cfg.YtDlpPath, cfg.YtDlpCookiesFile)
 		audioHandler.SetOnTaxonomyChanged(taxonomyHandler.InvalidateCache)
 
 		audioGroup := v1.Group("/audios")
@@ -203,6 +204,7 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 		admin.LoadBanned(db)
 		adminHandler := admin.NewHandler(db)
 		adminHandler.SetStreamDeps(streamCache, streamExtractor)
+		adminHandler.ConfigureYtDlp(cfg.YtDlpPath, cfg.YtDlpCookiesFile)
 		adminHandler.SetOnTaxonomyChanged(taxonomyHandler.InvalidateCache)
 		adminHandler.RegisterRoutes(v1)
 	}

@@ -18,7 +18,7 @@ var (
 	ErrExpiredStreamToken = errors.New("expired stream token")
 )
 
-// StreamTokenClaims represents the signed payload authorizing access to stream a single YouTube video.
+// StreamTokenClaims represents the signed payload authorizing access to stream a single audio video.
 type StreamTokenClaims struct {
 	VideoID    string `json:"v"`
 	AudioID    uint   `json:"a"`
@@ -26,6 +26,8 @@ type StreamTokenClaims struct {
 	GuestKey   string `json:"g,omitempty"`
 	Quality    string `json:"q,omitempty"`
 	RequireM4A bool   `json:"m4a,omitempty"`
+	SourceType string `json:"src,omitempty"`
+	SourceURL  string `json:"su,omitempty"`
 	Exp        int64  `json:"exp"`
 }
 
@@ -70,6 +72,8 @@ func (tm *TokenManager) GenerateWithOptions(
 		GuestKey:   guestKey,
 		Quality:    quality,
 		RequireM4A: opts.RequireM4A,
+		SourceType: strings.TrimSpace(opts.SourceType),
+		SourceURL:  strings.TrimSpace(opts.SourceURL),
 		Exp:        expiresAt.Unix(),
 	}
 	payloadBytes, err := json.Marshal(claims)
@@ -138,5 +142,7 @@ func (c *StreamTokenClaims) ExtractOptions(defaultQuality string) external.Strea
 	return external.StreamExtractOptions{
 		Quality:    external.NormalizeStreamQuality(q),
 		RequireM4A: c.RequireM4A,
+		SourceType: strings.TrimSpace(c.SourceType),
+		SourceURL:  strings.TrimSpace(c.SourceURL),
 	}
 }

@@ -30,6 +30,8 @@ type Handler struct {
 	streamBaseURL        string
 	streamTokenTTL       time.Duration
 	defaultStreamQuality string
+	ytDlpPath            string
+	ytDlpCookiesFile     string
 	onTaxonomyChanged    func()
 }
 
@@ -76,6 +78,12 @@ func (h *Handler) ConfigureStream(
 // SetDefaultStreamQuality configures the default stream quality tier ("saver" or "standard").
 func (h *Handler) SetDefaultStreamQuality(quality string) {
 	h.defaultStreamQuality = external.NormalizeStreamQuality(quality)
+}
+
+// ConfigureYtDlp configures the yt-dlp binary path and optional cookies file for multi-source metadata extraction.
+func (h *Handler) ConfigureYtDlp(path, cookiesFile string) {
+	h.ytDlpPath = strings.TrimSpace(path)
+	h.ytDlpCookiesFile = strings.TrimSpace(cookiesFile)
 }
 
 type ImportYouTubeRequest struct {
@@ -126,7 +134,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	}
 }
 
-const catalogAudioSelectColumns = "youtube_videos.id, youtube_videos.youtube_video_id, youtube_videos.youtube_url, youtube_videos.title, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, youtube_videos.duration_seconds, youtube_videos.category_id, youtube_videos.status, youtube_videos.is_vip_only, youtube_videos.free_episodes_count, youtube_videos.created_at"
+const catalogAudioSelectColumns = "youtube_videos.id, youtube_videos.source_type, youtube_videos.youtube_video_id, youtube_videos.youtube_url, youtube_videos.title, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, youtube_videos.duration_seconds, youtube_videos.category_id, youtube_videos.status, youtube_videos.is_vip_only, youtube_videos.free_episodes_count, youtube_videos.created_at"
 
 // enrichCatalogAudios populates lightweight computed counts, category names, and durations for catalog summaries.
 func (h *Handler) enrichCatalogAudios(audios []domain.Audio) []domain.Audio {
@@ -561,6 +569,14 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		query = query.Where("NOT EXISTS (SELECT 1 FROM series_items si WHERE si.audio_id = youtube_videos.id)")
 	}
 
+	if sourceType := strings.ToLower(strings.TrimSpace(c.Query("sourceType"))); sourceType == domain.SourceTypeYouTube || sourceType == domain.SourceTypeTikTok {
+		if sourceType == domain.SourceTypeYouTube {
+			query = query.Where("(youtube_videos.source_type = ? OR youtube_videos.source_type = '' OR youtube_videos.source_type IS NULL)", domain.SourceTypeYouTube)
+		} else {
+			query = query.Where("youtube_videos.source_type = ?", domain.SourceTypeTikTok)
+		}
+	}
+
 	// Lọc trạng thái tại tầng SQL (Triệt tiêu việc duyệt vòng lặp trên RAM và chống nhân bản bản ghi)
 	if status == "favorite" && userID > 0 {
 		query = query.Where("youtube_videos.id IN (SELECT DISTINCT audio_id FROM favorites WHERE user_id = ?)", userID)
@@ -652,7 +668,7 @@ func (h *Handler) ListAudios(c *gin.Context) {
 	} else {
 		if sortBy == "popular" {
 			if isLite {
-				query = query.Select("youtube_videos.id, youtube_videos.youtube_video_id, youtube_videos.youtube_url, youtube_videos.title, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, youtube_videos.duration_seconds, youtube_videos.category_id, youtube_videos.status, youtube_videos.stream_status, youtube_videos.stream_checked_at, youtube_videos.audio_mime, youtube_videos.is_vip_only, youtube_videos.free_episodes_count, youtube_videos.created_by, youtube_videos.created_at, youtube_videos.updated_at")
+				query = query.Select("youtube_videos.id, youtube_videos.source_type, youtube_videos.youtube_video_id, youtube_videos.youtube_url, youtube_videos.title, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, youtube_videos.duration_seconds, youtube_videos.category_id, youtube_videos.status, youtube_videos.stream_status, youtube_videos.stream_checked_at, youtube_videos.audio_mime, youtube_videos.is_vip_only, youtube_videos.free_episodes_count, youtube_videos.created_by, youtube_videos.created_at, youtube_videos.updated_at")
 			} else {
 				query = query.Select("youtube_videos.*")
 			}
@@ -1140,40 +1156,78 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 
 	var req ImportYouTubeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "URL YouTube không được để trống")
+		response.BadRequest(c, "URL YouTube hoặc TikTok không được để trống")
 		return
 	}
 
-	// 2. Pure Regex bóc tách Video ID
-	videoIDRes := logic.ExtractYouTubeVideoID(req.URL)
-	if videoIDRes.IsError() {
-		response.BadRequest(c, videoIDRes.Error().Error())
+	// 2. Bóc tách nguồn & Video ID (hỗ trợ YouTube & TikTok)
+	parsedRes := logic.ParseMediaURL(req.URL)
+	if parsedRes.IsError() {
+		response.BadRequest(c, parsedRes.Error().Error())
 		return
 	}
-	videoID := videoIDRes.MustGet()
+	parsed := parsedRes.MustGet()
+	videoID := parsed.VideoID
 
-	// 3. Kiểm tra trùng lặp
-	var existing domain.Audio
-	if err := h.db.Preload("Category").Preload("Tags").Preload("Episodes").Where("youtube_video_id = ?", videoID).First(&existing).Error; err == nil {
-		existing.TotalEpisodes = len(existing.Episodes)
-		existing.FormattedDuration = logic.FormatDuration(existing.TotalDurationSeconds)
-		existing.TagNames = lo.Map(existing.Tags, func(t domain.Tag, _ int) string { return t.Name })
-		if existing.Category != nil {
-			existing.CategoryName = existing.Category.Name
+	// 3. Kiểm tra trùng lặp sớm (nếu đã biết Video ID từ URL)
+	if videoID != "" {
+		var existing domain.Audio
+		if err := h.db.Preload("Category").Preload("Tags").Preload("Episodes").Where("youtube_video_id = ?", videoID).First(&existing).Error; err == nil {
+			existing.TotalEpisodes = len(existing.Episodes)
+			existing.FormattedDuration = logic.FormatDuration(existing.TotalDurationSeconds)
+			existing.TagNames = lo.Map(existing.Tags, func(t domain.Tag, _ int) string { return t.Name })
+			if existing.Category != nil {
+				existing.CategoryName = existing.Category.Name
+			}
+			response.OK(c, gin.H{
+				"duplicate": true,
+				"message":   "Video này đã tồn tại trong thư viện",
+				"audio":     existing,
+			}, nil)
+			return
 		}
-		response.OK(c, gin.H{
-			"duplicate": true,
-			"message":   "Video này đã tồn tại trong thư viện",
-			"audio":     existing,
-		}, nil)
+	}
+
+	// 4. Lấy Metadata theo nguồn (YouTube Innertube/oEmbed hoặc TikTok yt-dlp/oEmbed)
+	meta, err := external.FetchMediaMetadata(c.Request.Context(), req.URL, h.ytDlpPath, h.ytDlpCookiesFile)
+	if err != nil {
+		if parsed.SourceType == domain.SourceTypeTikTok {
+			response.BadRequest(c, "Video TikTok không tồn tại, ở chế độ riêng tư hoặc không thể lấy thông tin")
+		} else {
+			response.BadRequest(c, "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
+		}
 		return
 	}
 
-	// 4. Lấy Metadata từ YouTube (Innertube / oEmbed)
-	meta, err := external.FetchYouTubeMetadata(videoID)
-	if err != nil {
-		response.BadRequest(c, "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
-		return
+	if videoID == "" {
+		videoID = meta.VideoID
+		// Kiểm tra trùng lặp sau khi đã resolve shortlink TikTok
+		if videoID != "" {
+			var existing domain.Audio
+			if err := h.db.Preload("Category").Preload("Tags").Preload("Episodes").Where("youtube_video_id = ?", videoID).First(&existing).Error; err == nil {
+				existing.TotalEpisodes = len(existing.Episodes)
+				existing.FormattedDuration = logic.FormatDuration(existing.TotalDurationSeconds)
+				existing.TagNames = lo.Map(existing.Tags, func(t domain.Tag, _ int) string { return t.Name })
+				if existing.Category != nil {
+					existing.CategoryName = existing.Category.Name
+				}
+				response.OK(c, gin.H{
+					"duplicate": true,
+					"message":   "Video này đã tồn tại trong thư viện",
+					"audio":     existing,
+				}, nil)
+				return
+			}
+		}
+	}
+	sourceType := domain.NormalizeSourceType(meta.SourceType)
+	canonicalURL := strings.TrimSpace(meta.CanonicalURL)
+	if canonicalURL == "" {
+		if sourceType == domain.SourceTypeTikTok {
+			canonicalURL = parsed.CanonicalURL
+		} else {
+			canonicalURL = fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
+		}
 	}
 
 	// 5. Suy luận thời lượng (Duration Inference)
@@ -1224,8 +1278,9 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 		isVIPOnly := req.IsVIPOnly && currentUser.Role == domain.RoleAdmin
 
 		newAudio = domain.Audio{
+			SourceType:           sourceType,
 			YoutubeVideoID:       videoID,
-			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID),
+			YoutubeURL:           canonicalURL,
 			Title:                meta.Title,
 			Author:               meta.Author,
 			Description:          meta.Description,
@@ -1339,7 +1394,7 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 	notification.CreateSafeNotification(h.db, newNotif)
 
 	h.notifyTaxonomyChanged()
-	h.probeStreamAsync(newAudio.ID, newAudio.YoutubeVideoID)
+	h.probeStreamAsync(newAudio.ID, newAudio.YoutubeVideoID, newAudio.EffectiveSourceType(), newAudio.YoutubeURL)
 
 	response.Created(c, gin.H{
 		"audio":     newAudio,
@@ -1404,22 +1459,34 @@ func (h *Handler) UpdateAudio(c *gin.Context) {
 			rawSource = strings.TrimSpace(req.YoutubeVideoID)
 		}
 		if rawSource != "" {
-			vidRes := logic.ExtractYouTubeVideoID(rawSource)
-			if vidRes.IsError() {
-				response.BadRequest(c, vidRes.Error().Error())
+			parsedRes := logic.ParseMediaURL(rawSource)
+			if parsedRes.IsError() {
+				response.BadRequest(c, parsedRes.Error().Error())
 				return
 			}
-			vid := vidRes.MustGet()
+			parsed := parsedRes.MustGet()
+			vid := parsed.VideoID
+			canonicalURL := parsed.CanonicalURL
+			if vid == "" && parsed.SourceType == domain.SourceTypeTikTok {
+				meta, err := external.FetchTikTokMetadata(c.Request.Context(), rawSource, h.ytDlpPath, h.ytDlpCookiesFile)
+				if err != nil {
+					response.BadRequest(c, "Không thể xác định video TikTok: "+err.Error())
+					return
+				}
+				vid = meta.VideoID
+				canonicalURL = meta.CanonicalURL
+			}
 			if vid != audio.YoutubeVideoID {
 				var dup int64
 				h.db.Model(&domain.Audio{}).Where("youtube_video_id = ? AND id <> ?", vid, audio.ID).Count(&dup)
 				if dup > 0 {
-					response.BadRequest(c, "Video YouTube này đã tồn tại trên hệ thống")
+					response.BadRequest(c, "Video này đã tồn tại trên hệ thống")
 					return
 				}
 			}
+			updates["source_type"] = parsed.SourceType
 			updates["youtube_video_id"] = vid
-			updates["youtube_url"] = fmt.Sprintf("https://www.youtube.com/watch?v=%s", vid)
+			updates["youtube_url"] = canonicalURL
 			updates["stream_status"] = domain.StreamStatusUnknown
 			if h.streamCache != nil && audio.YoutubeVideoID != vid {
 				h.streamCache.Invalidate(audio.YoutubeVideoID)
@@ -1554,16 +1621,34 @@ func (h *Handler) RefreshAudio(c *gin.Context) {
 		return
 	}
 
-	meta, err := external.FetchYouTubeMetadata(audio.YoutubeVideoID)
-	if err != nil {
-		response.BadRequest(c, "Không thể lấy thông tin từ YouTube: "+err.Error())
-		return
+	var meta *external.YouTubeMetadata
+	var err error
+	if audio.EffectiveSourceType() == domain.SourceTypeTikTok {
+		targetURL := audio.YoutubeURL
+		if targetURL == "" {
+			targetURL = audio.YoutubeVideoID
+		}
+		meta, err = external.FetchTikTokMetadata(c.Request.Context(), targetURL, h.ytDlpPath, h.ytDlpCookiesFile)
+		if err != nil {
+			response.BadRequest(c, "Không thể lấy thông tin từ TikTok: "+err.Error())
+			return
+		}
+	} else {
+		meta, err = external.FetchYouTubeMetadata(audio.YoutubeVideoID)
+		if err != nil {
+			response.BadRequest(c, "Không thể lấy thông tin từ YouTube: "+err.Error())
+			return
+		}
 	}
-	h.db.Model(&audio).Updates(map[string]interface{}{
+	refreshUpdates := map[string]interface{}{
 		"title":         meta.Title,
 		"author_name":   meta.Author,
 		"thumbnail_url": meta.ThumbnailURL,
-	})
+	}
+	if meta.CanonicalURL != "" {
+		refreshUpdates["youtube_url"] = meta.CanonicalURL
+	}
+	h.db.Model(&audio).Updates(refreshUpdates)
 
 	h.db.Preload("Category").Preload("Tags").First(&audio, id)
 	response.OK(c, audio, nil)
@@ -1580,16 +1665,20 @@ func (h *Handler) PreviewYouTube(c *gin.Context) {
 		}
 	}
 
-	videoIDRes := logic.ExtractYouTubeVideoID(url)
-	if videoIDRes.IsError() {
-		response.BadRequest(c, videoIDRes.Error().Error())
+	parsedRes := logic.ParseMediaURL(url)
+	if parsedRes.IsError() {
+		response.BadRequest(c, parsedRes.Error().Error())
 		return
 	}
-	videoID := videoIDRes.MustGet()
+	parsed := parsedRes.MustGet()
 
-	meta, err := external.FetchYouTubeMetadata(videoID)
+	meta, err := external.FetchMediaMetadata(c.Request.Context(), url, h.ytDlpPath, h.ytDlpCookiesFile)
 	if err != nil {
-		response.BadRequest(c, "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
+		if parsed.SourceType == domain.SourceTypeTikTok {
+			response.BadRequest(c, "Video TikTok không tồn tại, ở chế độ riêng tư hoặc không thể lấy thông tin")
+		} else {
+			response.BadRequest(c, "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
+		}
 		return
 	}
 
@@ -1602,7 +1691,9 @@ func (h *Handler) PreviewYouTube(c *gin.Context) {
 	})
 
 	response.OK(c, gin.H{
+		"sourceType":        domain.NormalizeSourceType(meta.SourceType),
 		"videoId":           meta.VideoID,
+		"canonicalUrl":      meta.CanonicalURL,
 		"title":             meta.Title,
 		"author":            meta.Author,
 		"thumbnailUrl":      meta.ThumbnailURL,
@@ -1745,6 +1836,8 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 	extractOpts := external.StreamExtractOptions{
 		Quality:    resolvedQuality,
 		RequireM4A: req.PreferM4A,
+		SourceType: audio.EffectiveSourceType(),
+		SourceURL:  audio.YoutubeURL,
 	}
 
 	token, expiresAt, err := h.streamTokens.GenerateWithOptions(audio.YoutubeVideoID, audio.ID, userID, guestKey, ttl, extractOpts)
@@ -1800,7 +1893,18 @@ func (h *Handler) CheckAudioStream(c *gin.Context) {
 	defer cancel()
 
 	now := time.Now().UTC()
-	info, err := h.streamExtractor.Extract(ctx, audio.YoutubeVideoID)
+	extractOpts := external.StreamExtractOptions{
+		Quality:    h.defaultStreamQuality,
+		SourceType: audio.EffectiveSourceType(),
+		SourceURL:  audio.YoutubeURL,
+	}
+	var info *external.AudioStreamInfo
+	var err error
+	if optEx, ok := h.streamExtractor.(external.OptionStreamExtractor); ok {
+		info, err = optEx.ExtractWithOptions(ctx, audio.YoutubeVideoID, extractOpts)
+	} else {
+		info, err = h.streamExtractor.Extract(ctx, audio.YoutubeVideoID)
+	}
 	if err != nil {
 		h.db.Model(&audio).Updates(map[string]interface{}{
 			"stream_status":     domain.StreamStatusFailed,
@@ -1835,7 +1939,7 @@ func (h *Handler) CheckAudioStream(c *gin.Context) {
 	}, nil)
 }
 
-func (h *Handler) probeStreamAsync(audioID uint, videoID string) {
+func (h *Handler) probeStreamAsync(audioID uint, videoID, sourceType, sourceURL string) {
 	if h.streamExtractor == nil || audioID == 0 || videoID == "" {
 		return
 	}
@@ -1843,7 +1947,18 @@ func (h *Handler) probeStreamAsync(audioID uint, videoID string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		now := time.Now().UTC()
-		info, err := h.streamExtractor.Extract(ctx, videoID)
+		opts := external.StreamExtractOptions{
+			Quality:    h.defaultStreamQuality,
+			SourceType: sourceType,
+			SourceURL:  sourceURL,
+		}
+		var info *external.AudioStreamInfo
+		var err error
+		if optEx, ok := h.streamExtractor.(external.OptionStreamExtractor); ok {
+			info, err = optEx.ExtractWithOptions(ctx, videoID, opts)
+		} else {
+			info, err = h.streamExtractor.Extract(ctx, videoID)
+		}
 		if err != nil {
 			h.db.Model(&domain.Audio{}).Where("id = ?", audioID).Updates(map[string]interface{}{
 				"stream_status":     domain.StreamStatusFailed,

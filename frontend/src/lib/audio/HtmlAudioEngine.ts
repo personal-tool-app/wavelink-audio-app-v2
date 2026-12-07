@@ -178,6 +178,10 @@ export class HtmlAudioEngine implements AudioEngine {
     return Boolean(!this.stopped && this.loadingNewStream && this.currentVideoId === videoId);
   }
 
+  isEnded(): boolean {
+    return Boolean(this.el?.ended);
+  }
+
   isPreloadedFor(videoId: string): boolean {
     return Boolean(
       !this.stopped &&

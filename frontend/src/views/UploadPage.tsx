@@ -39,6 +39,8 @@ import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/components/ui/Toast';
 import {
   extractYouTubeId,
+  detectMediaSource,
+  handleImageFallback,
   formatDuration,
   formatTime,
   parseDurationToSec,
@@ -192,12 +194,13 @@ export const UploadPage: React.FC = () => {
       setUrlError(null);
       return;
     }
-    const videoId = extractYouTubeId(trimmed);
-    if (!videoId) {
-      setUrlError('Liên kết YouTube không đúng định dạng');
+    const detectedSource = detectMediaSource(trimmed);
+    if (!detectedSource) {
+      setUrlError('Liên kết không đúng định dạng (hỗ trợ YouTube hoặc TikTok)');
       setPreviewData(null);
       return;
     }
+    const videoId = detectedSource === 'youtube' ? extractYouTubeId(trimmed) : null;
 
     setIsChecking(true);
     setUrlError(null);
@@ -205,7 +208,8 @@ export const UploadPage: React.FC = () => {
       const data = await api.audio.previewYouTube(trimmed, isLive);
       if (!isMountedRef.current) return;
       if (data && data.title) {
-        setPreviewData(data);
+        const effectiveSource = data.sourceType || detectedSource;
+        setPreviewData({ ...data, sourceType: effectiveSource });
         applyClassification(data.classification, {
           title: data.title,
           description: data.description,
@@ -217,7 +221,7 @@ export const UploadPage: React.FC = () => {
           setDurationInput(data.formattedDuration);
         } else if (data.durationSeconds > 0) {
           setDurationInput(formatDuration(data.durationSeconds));
-        } else {
+        } else if (effectiveSource === 'youtube' && videoId) {
           const resolvedDur = await resolveYouTubeDurationViaIframe(videoId);
           if (!isMountedRef.current) return;
           if (resolvedDur === -1) {
@@ -228,6 +232,7 @@ export const UploadPage: React.FC = () => {
           } else if (resolvedDur > 0) {
             const updatedPreview: YouTubePreviewData = {
               ...data,
+              sourceType: 'youtube',
               durationSeconds: resolvedDur,
               formattedDuration: formatDuration(resolvedDur),
             };
@@ -247,38 +252,50 @@ export const UploadPage: React.FC = () => {
           }
         }
       } else {
-        throw new Error('Video YouTube không tồn tại hoặc bị lỗi phát');
+        throw new Error(
+          detectedSource === 'tiktok'
+            ? 'Video TikTok không tồn tại, ở chế độ riêng tư hoặc không thể lấy thông tin'
+            : 'Video YouTube không tồn tại hoặc bị lỗi phát'
+        );
       }
     } catch (err: unknown) {
-      const probeDur = await resolveYouTubeDurationViaIframe(videoId);
-      if (!isMountedRef.current) return;
-      if (probeDur > 0) {
-        const fallbackPreview: YouTubePreviewData = {
-          videoId,
-          title: 'Audio YouTube - ' + videoId,
-          author: 'YouTube Creator',
-          durationSeconds: probeDur,
-          formattedDuration: formatDuration(probeDur),
-          thumbnailUrl: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
-        };
-        setPreviewData(fallbackPreview);
-        setDurationInput(formatDuration(probeDur));
-        setUrlError(null);
-        applyClassification(
-          null,
-          {
-            title: fallbackPreview.title,
-            author: fallbackPreview.author,
+      if (detectedSource === 'youtube' && videoId) {
+        const probeDur = await resolveYouTubeDurationViaIframe(videoId);
+        if (!isMountedRef.current) return;
+        if (probeDur > 0) {
+          const fallbackPreview: YouTubePreviewData = {
+            sourceType: 'youtube',
+            videoId,
+            title: 'Audio YouTube - ' + videoId,
+            author: 'YouTube Creator',
             durationSeconds: probeDur,
-          },
-          true
-        );
-      } else {
-        const msg = (err as Error)?.message || 'Video YouTube không tồn tại hoặc không thể phát!';
-        setUrlError(msg);
-        setPreviewData(null);
-        setDurationInput('');
+            formattedDuration: formatDuration(probeDur),
+            thumbnailUrl: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+          };
+          setPreviewData(fallbackPreview);
+          setDurationInput(formatDuration(probeDur));
+          setUrlError(null);
+          applyClassification(
+            null,
+            {
+              title: fallbackPreview.title,
+              author: fallbackPreview.author,
+              durationSeconds: probeDur,
+            },
+            true
+          );
+          return;
+        }
       }
+      if (!isMountedRef.current) return;
+      const msg =
+        (err as Error)?.message ||
+        (detectedSource === 'tiktok'
+          ? 'Video TikTok không tồn tại hoặc không thể lấy thông tin!'
+          : 'Video YouTube không tồn tại hoặc không thể phát!');
+      setUrlError(msg);
+      setPreviewData(null);
+      setDurationInput('');
     } finally {
       if (isMountedRef.current) {
         setIsChecking(false);
@@ -290,7 +307,11 @@ export const UploadPage: React.FC = () => {
     setUrl(val);
     setUrlError(null);
     if (checkDebounceRef.current) clearTimeout(checkDebounceRef.current);
-    if (val.includes('youtube.com/') || val.includes('youtu.be/')) {
+    if (
+      val.includes('youtube.com/') ||
+      val.includes('youtu.be/') ||
+      val.includes('tiktok.com/')
+    ) {
       checkDebounceRef.current = setTimeout(() => {
         checkURL(val);
       }, 400);
@@ -349,7 +370,8 @@ export const UploadPage: React.FC = () => {
   const calculatedTotalSec = parseDurationToSec(durationInput, previewData?.durationSeconds || 0);
   const computedEpisodes = computeLogicalEpisodes(calculatedTotalSec, blockSize);
   const calculatedEpisodeCount = computedEpisodes.length;
-  const detectedYoutubeTimestamp = extractYouTubeTimestamp(url);
+  const detectedYoutubeTimestamp =
+    detectMediaSource(url) === 'youtube' ? extractYouTubeTimestamp(url) : null;
   const previewMappedEpisode =
     detectedYoutubeTimestamp !== null && detectedYoutubeTimestamp > 0 && computedEpisodes.length > 0
       ? computedEpisodes.find(
@@ -388,7 +410,7 @@ export const UploadPage: React.FC = () => {
       return;
     }
     if (!url.trim()) {
-      toast.error('Vui lòng nhập liên kết YouTube');
+      toast.error('Vui lòng nhập liên kết YouTube hoặc TikTok');
       return;
     }
     if (urlError) {
@@ -396,7 +418,7 @@ export const UploadPage: React.FC = () => {
       return;
     }
     if (!previewData) {
-      toast.error('Video YouTube không hợp lệ hoặc không tồn tại! Vui lòng kiểm tra lại liên kết.');
+      toast.error('Video không hợp lệ hoặc không tồn tại! Vui lòng kiểm tra lại liên kết.');
       return;
     }
 
@@ -578,7 +600,7 @@ export const UploadPage: React.FC = () => {
               htmlFor="yt-url-input"
             >
               <span>
-                YouTube URL (Video, Shorts, Music...) <span className="text-[#E63946]">*</span>
+                YouTube / TikTok URL (Video, Shorts, TikTok...) <span className="text-[#E63946]">*</span>
               </span>
             </label>
             <div className="flex flex-col gap-2">
@@ -660,7 +682,7 @@ export const UploadPage: React.FC = () => {
                 <div className="flex flex-col text-xs font-bold">
                   <span>{urlError}</span>
                   <span className="text-[10px] font-semibold opacity-80 mt-0.5">
-                    Vui lòng kiểm tra lại liên kết YouTube hoặc thử một video hợp lệ khác.
+                    Vui lòng kiểm tra lại liên kết YouTube / TikTok hoặc thử một video hợp lệ khác.
                   </span>
                 </div>
               </div>
@@ -878,8 +900,9 @@ export const UploadPage: React.FC = () => {
             {previewData ? (
               <div className="card-comic-sm p-3 bg-[var(--surface-accent-soft)] flex items-center gap-3 fade-in-comic">
                 <img
-                  src={previewData.thumbnailUrl}
+                  src={previewData.thumbnailUrl || '/wavelink-icon.png'}
                   alt={previewData.title}
+                  onError={(e) => handleImageFallback(e, previewData.thumbnailUrl)}
                   className="w-16 h-20 rounded-lg border border-[var(--border-ink)] object-cover bg-[#111113] shrink-0 shadow-comic-sm"
                 />
                 <div className="flex flex-col min-w-0 flex-1">
@@ -889,16 +912,28 @@ export const UploadPage: React.FC = () => {
                   <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate mt-1">
                     Kênh: {previewData.author}
                   </span>
-                  <span className="badge-comic badge-comic-teal text-[9px] mt-1.5 w-max">
-                    <Check className="w-2.5 h-2.5" strokeWidth={3} /> Hợp lệ (Ready)
-                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                    <span
+                      data-testid="upload-preview-source-badge"
+                      className={`badge-comic text-[9px] font-black uppercase ${
+                        previewData.sourceType === 'tiktok'
+                          ? 'bg-[#111113] text-white'
+                          : 'badge-comic-red'
+                      }`}
+                    >
+                      {previewData.sourceType === 'tiktok' ? 'TikTok' : 'YouTube'}
+                    </span>
+                    <span className="badge-comic badge-comic-teal text-[9px] w-max">
+                      <Check className="w-2.5 h-2.5" strokeWidth={3} /> Hợp lệ (Ready)
+                    </span>
+                  </div>
                 </div>
               </div>
             ) : (
               <div className="p-5 rounded-xl border-2 border-dashed border-[var(--border-ink)]/40 bg-[var(--surface-elevated)] text-center flex flex-col items-center gap-1.5">
                 <Youtube className="w-7 h-7 text-[var(--ink-muted)]" strokeWidth={1.75} />
                 <span className="text-xs font-bold text-[var(--ink-secondary)]">
-                  Dán link YouTube để xem trước thông tin & phân tập
+                  Dán link YouTube hoặc TikTok để xem trước thông tin & phân tập
                 </span>
               </div>
             )}

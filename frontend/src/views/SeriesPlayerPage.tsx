@@ -13,6 +13,7 @@ import {
   Lock,
   Pause,
   Play,
+  Repeat,
   Search,
   SkipBack,
   SkipForward,
@@ -25,7 +26,8 @@ import { Equalizer } from '@/components/ui/Equalizer';
 import { Slider } from '@/components/ui/Slider';
 import { SeriesBuilderModal } from '@/components/series/SeriesBuilderModal';
 import { PlayerSkeleton } from '@/components/common/Skeletons';
-import { formatDuration, formatTime } from '@/lib/utils';
+import { toast } from '@/components/ui/Toast';
+import { formatDuration, formatTime, handleImageFallback } from '@/lib/utils';
 import { AudioItem, Episode, SeriesItem } from '@/types';
 
 export const SeriesPlayerPage: React.FC = () => {
@@ -41,11 +43,13 @@ export const SeriesPlayerPage: React.FC = () => {
     isPlaying,
     currentTime,
     duration,
+    autoPlayNext,
     playSeries,
     togglePlay,
     seekTo,
     nextEpisode,
     prevEpisode,
+    toggleAutoPlayNext,
   } = usePlayerStore(
     useShallow((s) => ({
       currentAudio: s.currentAudio,
@@ -54,11 +58,13 @@ export const SeriesPlayerPage: React.FC = () => {
       isPlaying: s.isPlaying,
       currentTime: s.currentTime,
       duration: s.duration,
+      autoPlayNext: s.autoPlayNext,
       playSeries: s.playSeries,
       togglePlay: s.togglePlay,
       seekTo: s.seekTo,
       nextEpisode: s.nextEpisode,
       prevEpisode: s.prevEpisode,
+      toggleAutoPlayNext: s.toggleAutoPlayNext,
     }))
   );
 
@@ -192,6 +198,7 @@ export const SeriesPlayerPage: React.FC = () => {
           <img
             src={series.thumbnailUrl || '/wavelink-icon.png'}
             alt={series.title}
+            onError={(e) => handleImageFallback(e, series.thumbnailUrl)}
             className="w-full h-full object-cover"
           />
           {series.isVipOnly && (
@@ -310,7 +317,7 @@ export const SeriesPlayerPage: React.FC = () => {
             aria-label="Thanh tua bộ truyện"
           />
 
-          <div className="flex items-center justify-center gap-3">
+          <div className="flex items-center justify-center gap-3 flex-wrap">
             <button
               type="button"
               onClick={prevEpisode}
@@ -334,6 +341,28 @@ export const SeriesPlayerPage: React.FC = () => {
               title="Tập kế tiếp"
             >
               <SkipForward className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="series-autoplay-toggle-btn"
+              aria-pressed={autoPlayNext}
+              onClick={() => {
+                const nextVal = toggleAutoPlayNext();
+                toast.info(
+                  nextVal
+                    ? 'Đã bật Tự động chuyển tập & chuyển phần trong bộ truyện'
+                    : 'Đã tắt Tự động chuyển tập'
+                );
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-black transition-colors cursor-pointer ${
+                autoPlayNext
+                  ? 'bg-[#2A9D8F]/15 text-[#2A9D8F] border-[#2A9D8F]/50'
+                  : 'bg-[var(--surface-muted)] text-[var(--ink-muted)] border-[var(--border-ink)]/25'
+              }`}
+              title={autoPlayNext ? 'Tự động chuyển tập/phần: Bật' : 'Tự động chuyển tập/phần: Tắt'}
+            >
+              <Repeat className="w-3.5 h-3.5 shrink-0" />
+              <span>Tự chuyển tập: {autoPlayNext ? 'Bật' : 'Tắt'}</span>
             </button>
           </div>
         </div>

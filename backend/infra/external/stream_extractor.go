@@ -16,11 +16,16 @@ import (
 	"time"
 
 	"audio-app-backend/config"
+	"audio-app-backend/core/domain"
+	"audio-app-backend/core/logic"
 )
 
-var validVideoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
+var (
+	validVideoIDPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
+	validTikTokVideoIDPattern = regexp.MustCompile(`^tt_[0-9]{10,25}$`)
+)
 
-// AudioStreamInfo holds the resolved direct CDN audio stream metadata for a YouTube video.
+// AudioStreamInfo holds the resolved direct CDN audio stream metadata for a video.
 type AudioStreamInfo struct {
 	VideoID          string
 	URL              string
@@ -31,6 +36,7 @@ type AudioStreamInfo struct {
 	Bitrate          int
 	ExpiresAt        time.Time
 	Source           string
+	HTTPHeaders      map[string]string
 }
 
 const (
@@ -56,10 +62,20 @@ func IsHLSManifestStream(rawURL, protocol string) bool {
 	return strings.Contains(lowerURL, ".m3u8") || strings.Contains(lowerURL, "manifest.googlevideo.com")
 }
 
-// StreamExtractOptions controls bitrate/format preferences when resolving an upstream audio URL.
+// StreamExtractOptions controls bitrate/format/source preferences when resolving an upstream audio URL.
 type StreamExtractOptions struct {
 	Quality    string
 	RequireM4A bool
+	SourceType string
+	SourceURL  string
+}
+
+// IsTikTokStream reports whether extraction targets a TikTok audio/video source.
+func IsTikTokStream(videoID string, opts StreamExtractOptions) bool {
+	if strings.EqualFold(strings.TrimSpace(opts.SourceType), domain.SourceTypeTikTok) {
+		return true
+	}
+	return validTikTokVideoIDPattern.MatchString(strings.TrimSpace(videoID))
 }
 
 // NormalizeStreamQuality normalizes an arbitrary quality value to saver, standard, or high.
@@ -87,9 +103,13 @@ type OptionStreamExtractor interface {
 	ExtractWithOptions(ctx context.Context, videoID string, opts StreamExtractOptions) (*AudioStreamInfo, error)
 }
 
-// ValidateVideoID ensures the video ID matches YouTube's safe character set to prevent CLI or path injection.
+// ValidateVideoID ensures the video ID matches YouTube or TikTok's safe character set to prevent CLI or path injection.
 func ValidateVideoID(videoID string) bool {
-	return validVideoIDPattern.MatchString(strings.TrimSpace(videoID))
+	trimmed := strings.TrimSpace(videoID)
+	if strings.HasPrefix(trimmed, "tt_") {
+		return validTikTokVideoIDPattern.MatchString(trimmed)
+	}
+	return validVideoIDPattern.MatchString(trimmed)
 }
 
 // ParseClenFromURL reads the byte content length from googlevideo's `clen` query parameter.
@@ -263,14 +283,61 @@ func (e *YtDlpExtractor) effectiveJSRuntimes() string {
 }
 
 type ytDlpJSON struct {
-	URL            string  `json:"url"`
-	Ext            string  `json:"ext"`
-	Protocol       string  `json:"protocol"`
-	Filesize       int64   `json:"filesize"`
-	FilesizeApprox int64   `json:"filesize_approx"`
-	Duration       float64 `json:"duration"`
-	FormatID       string  `json:"format_id"`
-	ABR            float64 `json:"abr"`
+	URL            string            `json:"url"`
+	Ext            string            `json:"ext"`
+	Protocol       string            `json:"protocol"`
+	Filesize       int64             `json:"filesize"`
+	FilesizeApprox int64             `json:"filesize_approx"`
+	Duration       float64           `json:"duration"`
+	FormatID       string            `json:"format_id"`
+	ABR            float64           `json:"abr"`
+	HTTPHeaders    map[string]string `json:"http_headers"`
+}
+
+const defaultTikTokAudioFormat = "bestaudio[ext=m4a]/bestaudio/best[ext=mp4][vcodec^=avc]/best[ext=mp4]/best"
+
+func filterSafeUpstreamHeaders(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	allowed := map[string]string{
+		"user-agent":      "User-Agent",
+		"referer":         "Referer",
+		"origin":          "Origin",
+		"cookie":          "Cookie",
+		"accept":          "Accept",
+		"accept-language": "Accept-Language",
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		val := strings.TrimSpace(v)
+		if val == "" || strings.ContainsAny(val, "\r\n") {
+			continue
+		}
+		if canonical, ok := allowed[strings.ToLower(strings.TrimSpace(k))]; ok {
+			out[canonical] = val
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func resolveTargetURLForExtraction(videoID string, opts StreamExtractOptions) (string, bool, error) {
+	if IsTikTokStream(videoID, opts) {
+		if candidate := strings.TrimSpace(opts.SourceURL); candidate != "" {
+			if !logic.IsAllowedTikTokURL(candidate) {
+				return "", true, fmt.Errorf("disallowed TikTok source URL: %q", candidate)
+			}
+			return candidate, true, nil
+		}
+		if digits, ok := logic.ExtractTikTokNumericID(videoID); ok {
+			return "https://www.tiktok.com/video/" + digits, true, nil
+		}
+		return "", true, fmt.Errorf("invalid TikTok video ID: %q", videoID)
+	}
+	return "https://www.youtube.com/watch?v=" + videoID, false, nil
 }
 
 func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error) {
@@ -296,7 +363,15 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 	cmdCtx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
 
+	targetURL, isTikTok, err := resolveTargetURLForExtraction(trimmed, opts)
+	if err != nil {
+		return nil, err
+	}
+
 	formatExpr := e.formatForOptions(opts)
+	if isTikTok {
+		formatExpr = defaultTikTokAudioFormat
+	}
 	args := []string{
 		"--no-playlist",
 		"--no-warnings",
@@ -304,15 +379,17 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 		"-j",
 		"-f", formatExpr,
 	}
-	if jsRuntime := e.effectiveJSRuntimes(); jsRuntime != "" {
-		args = append(args, "--js-runtimes", jsRuntime)
+	if !isTikTok {
+		if jsRuntime := e.effectiveJSRuntimes(); jsRuntime != "" {
+			args = append(args, "--js-runtimes", jsRuntime)
+		}
 	}
 	if e.CookiesFile != "" {
 		if _, err := os.Stat(e.CookiesFile); err == nil {
 			args = append(args, "--cookies", e.CookiesFile)
 		}
 	}
-	args = append(args, "--", "https://www.youtube.com/watch?v="+trimmed)
+	args = append(args, "--", targetURL)
 
 	cmd := exec.CommandContext(cmdCtx, e.Path, args...)
 	var stdout, stderr bytes.Buffer
@@ -347,6 +424,15 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 	}
 	itag, _ := strconv.Atoi(parsed.FormatID)
 
+	effectiveTTL := e.URLTTL
+	if isTikTok && (effectiveTTL <= 0 || effectiveTTL > 30*time.Minute) {
+		effectiveTTL = 30 * time.Minute
+	}
+	sourceLabel := "yt-dlp"
+	if isTikTok {
+		sourceLabel = "yt-dlp:tiktok"
+	}
+
 	return &AudioStreamInfo{
 		VideoID:          trimmed,
 		URL:              parsed.URL,
@@ -355,8 +441,9 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 		ApproxDurationMs: int64(parsed.Duration * 1000),
 		Itag:             itag,
 		Bitrate:          int(parsed.ABR * 1000),
-		ExpiresAt:        computeEffectiveExpiry(parsed.URL, e.URLTTL),
-		Source:           "yt-dlp",
+		ExpiresAt:        computeEffectiveExpiry(parsed.URL, effectiveTTL),
+		Source:           sourceLabel,
+		HTTPHeaders:      filterSafeUpstreamHeaders(parsed.HTTPHeaders),
 	}, nil
 }
 
@@ -547,6 +634,9 @@ func (e *InnertubeStreamExtractor) Extract(ctx context.Context, videoID string) 
 
 func (e *InnertubeStreamExtractor) ExtractWithOptions(ctx context.Context, videoID string, opts StreamExtractOptions) (*AudioStreamInfo, error) {
 	trimmed := strings.TrimSpace(videoID)
+	if IsTikTokStream(trimmed, opts) {
+		return nil, errors.New("innertube does not support TikTok streams")
+	}
 	if !ValidateVideoID(trimmed) {
 		return nil, fmt.Errorf("invalid video ID: %q", videoID)
 	}

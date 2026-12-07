@@ -33,6 +33,7 @@ import {
   Chrome,
   Signal,
   Lock,
+  Repeat,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
@@ -71,10 +72,12 @@ export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const { user, isLive, logout, refreshUser, isLoading, isInitialized } = useAuthStore();
   const { theme, setTheme } = useThemeStore();
-  const { playbackRate, setPlaybackRate } = usePlayerStore(
+  const { playbackRate, setPlaybackRate, autoPlayNext, setAutoPlayNext } = usePlayerStore(
     useShallow((s) => ({
       playbackRate: s.playbackRate,
       setPlaybackRate: s.setPlaybackRate,
+      autoPlayNext: s.autoPlayNext,
+      setAutoPlayNext: s.setAutoPlayNext,
     }))
   );
   const { data: myMembership } = useMyMembership();
@@ -559,6 +562,40 @@ export const SettingsPage: React.FC = () => {
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* 2a. Auto-Play Next Episode / Series Part */}
+          <div className="card-comic p-4 md:p-5 flex flex-col gap-3 lg:col-span-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Repeat className="w-4 h-4 text-[#2A9D8F]" strokeWidth={2.5} />
+                <span className="font-extrabold text-xs sm:text-sm uppercase text-[var(--ink-primary)]">
+                  Tự Động Chuyển Tập Tiếp Theo
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="settings-autoplay-toggle-btn"
+                aria-pressed={autoPlayNext}
+                onClick={() => {
+                  const next = !autoPlayNext;
+                  setAutoPlayNext(next);
+                  toast.success(
+                    next
+                      ? 'Đã bật tự động chuyển tập & phần tiếp theo'
+                      : 'Đã tắt tự động chuyển tập — sẽ dừng sau khi hết tập hiện tại'
+                  );
+                }}
+                className={`btn-comic text-xs py-1.5 px-3.5 font-black ${
+                  autoPlayNext ? 'btn-comic-yellow' : ''
+                }`}
+              >
+                {autoPlayNext ? 'ĐANG BẬT' : 'ĐANG TẮT'}
+              </button>
+            </div>
+            <p className="text-xs font-medium text-[var(--ink-secondary)]">
+              Khi bật, trình phát sẽ tự động chuyển sang tập kế tiếp trong cùng truyện hoặc phần kế tiếp trong Bộ truyện (Series). Khi tắt, audio sẽ dừng lại ngay sau khi hết tập đang nghe.
+            </p>
           </div>
 
           {/* 2b. Audio Stream Quality & 4G Data Saver */}

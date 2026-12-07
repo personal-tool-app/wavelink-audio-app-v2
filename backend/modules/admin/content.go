@@ -542,11 +542,13 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 		Error   string `json:"error,omitempty"`
 	}
 	type preparedImport struct {
-		rawURL string
-		vid    string
-		exist  *domain.Audio
-		meta   *external.YouTubeMetadata
-		errMsg string
+		rawURL       string
+		vid          string
+		sourceType   string
+		canonicalURL string
+		exist        *domain.Audio
+		meta         *external.YouTubeMetadata
+		errMsg       string
 	}
 
 	cleanedURLs := make([]string, 0, len(req.URLs))
@@ -561,32 +563,45 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 	var wg sync.WaitGroup
 	for i, u := range cleanedURLs {
 		prepped[i].rawURL = u
-		vidRes := logic.ExtractYouTubeVideoID(u)
-		if vidRes.IsError() {
-			prepped[i].errMsg = vidRes.Error().Error()
+		parsedRes := logic.ParseMediaURL(u)
+		if parsedRes.IsError() {
+			prepped[i].errMsg = parsedRes.Error().Error()
 			continue
 		}
-		vid := vidRes.MustGet()
-		prepped[i].vid = vid
+		parsed := parsedRes.MustGet()
+		prepped[i].vid = parsed.VideoID
+		prepped[i].sourceType = parsed.SourceType
+		prepped[i].canonicalURL = parsed.CanonicalURL
 
-		var exist domain.Audio
-		if err := h.db.Where("youtube_video_id = ?", vid).First(&exist).Error; err == nil {
-			prepped[i].exist = &exist
-			continue
+		if parsed.VideoID != "" {
+			var exist domain.Audio
+			if err := h.db.Where("youtube_video_id = ?", parsed.VideoID).First(&exist).Error; err == nil {
+				prepped[i].exist = &exist
+				continue
+			}
 		}
 
 		wg.Add(1)
-		go func(idx int, videoID string) {
+		go func(idx int, targetURL string) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			meta, err := external.FetchYouTubeMetadata(videoID)
+			meta, err := external.FetchMediaMetadata(c.Request.Context(), targetURL, h.ytDlpPath, h.ytDlpCookiesFile)
 			if err != nil {
 				prepped[idx].errMsg = err.Error()
 				return
 			}
 			prepped[idx].meta = meta
-		}(i, vid)
+			if prepped[idx].vid == "" {
+				prepped[idx].vid = meta.VideoID
+			}
+			if meta.SourceType != "" {
+				prepped[idx].sourceType = domain.NormalizeSourceType(meta.SourceType)
+			}
+			if meta.CanonicalURL != "" {
+				prepped[idx].canonicalURL = meta.CanonicalURL
+			}
+		}(i, u)
 	}
 	wg.Wait()
 
@@ -648,9 +663,14 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 			}
 		}
 
+		canonicalURL := item.canonicalURL
+		if canonicalURL == "" {
+			canonicalURL = fmt.Sprintf("https://www.youtube.com/watch?v=%s", item.vid)
+		}
 		audio := domain.Audio{
+			SourceType:           domain.NormalizeSourceType(item.sourceType),
 			YoutubeVideoID:       item.vid,
-			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=%s", item.vid),
+			YoutubeURL:           canonicalURL,
 			Title:                meta.Title,
 			Author:               meta.Author,
 			Description:          meta.Description,
@@ -743,7 +763,16 @@ func (h *Handler) CheckStreamsBatch(c *gin.Context) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
-			info, err := h.streamExtractor.Extract(ctx, aud.YoutubeVideoID)
+			var info *external.AudioStreamInfo
+			var err error
+			if optEx, ok := h.streamExtractor.(external.OptionStreamExtractor); ok {
+				info, err = optEx.ExtractWithOptions(ctx, aud.YoutubeVideoID, external.StreamExtractOptions{
+					SourceType: aud.EffectiveSourceType(),
+					SourceURL:  aud.YoutubeURL,
+				})
+			} else {
+				info, err = h.streamExtractor.Extract(ctx, aud.YoutubeVideoID)
+			}
 			cancel()
 			outcomes[idx].err = err
 			if err == nil {

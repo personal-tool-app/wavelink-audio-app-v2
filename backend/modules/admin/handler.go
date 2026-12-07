@@ -23,6 +23,8 @@ type Handler struct {
 	db                *gorm.DB
 	streamCache       *stream.URLCache
 	streamExtractor   external.StreamExtractor
+	ytDlpPath         string
+	ytDlpCookiesFile  string
 	onTaxonomyChanged func()
 }
 
@@ -33,6 +35,11 @@ func NewHandler(db *gorm.DB) *Handler {
 func (h *Handler) SetStreamDeps(cache *stream.URLCache, extractor external.StreamExtractor) {
 	h.streamCache = cache
 	h.streamExtractor = extractor
+}
+
+func (h *Handler) ConfigureYtDlp(path, cookiesFile string) {
+	h.ytDlpPath = strings.TrimSpace(path)
+	h.ytDlpCookiesFile = strings.TrimSpace(cookiesFile)
 }
 
 func (h *Handler) SetOnTaxonomyChanged(fn func()) {

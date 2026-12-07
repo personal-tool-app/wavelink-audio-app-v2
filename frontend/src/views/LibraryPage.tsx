@@ -31,7 +31,7 @@ import { Pagination } from '@/components/ui/Pagination';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
 import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
 import { AudioListPaginationMeta, getAudioListMeta } from '@/services/audioService';
-import { getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
+import { getAudioSourceType, getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 import {
   clearLibraryReturnState,
@@ -62,12 +62,16 @@ export const LibraryPage: React.FC = () => {
     ? Number(searchParams.get('categoryId'))
     : null;
   const urlStatus = searchParams.get('status') || 'all';
+  const urlSourceRaw = (searchParams.get('sourceType') || 'all').toLowerCase();
+  const urlSource: 'all' | 'youtube' | 'tiktok' =
+    urlSourceRaw === 'youtube' || urlSourceRaw === 'tiktok' ? urlSourceRaw : 'all';
   const urlSearch = searchParams.get('search') || '';
   const urlUserId =
     searchParams.get('userId') || searchParams.get('createdBy') || '';
 
   const [activeCategory, setActiveCategory] = useState<number | null>(urlCategory);
   const [activeStatus, setActiveStatus] = useState<string>(urlStatus);
+  const [activeSource, setActiveSource] = useState<'all' | 'youtube' | 'tiktok'>(urlSource);
   const [searchQuery, setSearchQuery] = useState<string>(urlSearch);
 
   const isComposingRef = useRef(false);
@@ -82,6 +86,11 @@ export const LibraryPage: React.FC = () => {
     // Sync only when URL status param changes externally
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlStatus]);
+
+  useEffect(() => {
+    if (urlSource !== activeSource) setActiveSource(urlSource);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [urlSource]);
 
   useEffect(() => {
     if (urlSearch !== searchQuery) setSearchQuery(urlSearch);
@@ -135,6 +144,7 @@ export const LibraryPage: React.FC = () => {
         : activeStatus === 'all'
           ? null
           : activeStatus,
+      sourceType: activeSource === 'all' ? undefined : activeSource,
       userId: urlUserId || undefined,
       page: isGuestClientStatusFilter ? undefined : currentPage,
       limit: isGuestClientStatusFilter ? undefined : pageSize,
@@ -144,6 +154,7 @@ export const LibraryPage: React.FC = () => {
       activeCategory,
       isViewingMyStories,
       activeStatus,
+      activeSource,
       urlUserId,
       isGuestClientStatusFilter,
       currentPage,
@@ -385,6 +396,16 @@ export const LibraryPage: React.FC = () => {
     setSearchParams(nextParams);
   };
 
+  const handleSourceSelect = (source: 'all' | 'youtube' | 'tiktok') => {
+    setActiveSource(source);
+    const nextParams = new URLSearchParams(searchParams);
+    if (source !== 'all') nextParams.set('sourceType', source);
+    else nextParams.delete('sourceType');
+    nextParams.delete('page');
+    setCurrentPage(1);
+    setSearchParams(nextParams);
+  };
+
   const handleTagClick = (tagName: string) => {
     handleSearchChange(tagName);
   };
@@ -392,6 +413,7 @@ export const LibraryPage: React.FC = () => {
   const handleResetFilters = () => {
     setActiveCategory(null);
     setActiveStatus('all');
+    setActiveSource('all');
     setSearchQuery('');
     setSearchParams({});
   };
@@ -521,6 +543,36 @@ export const LibraryPage: React.FC = () => {
               }`}
             >
               {c.name}
+            </button>
+          ))}
+        </div>
+
+        {/* 2b. Source Filter Pills (All / YouTube / TikTok) */}
+        <div className="flex items-center gap-1.5 flex-wrap" data-testid="library-source-filter">
+          <span className="text-[11px] font-extrabold uppercase text-[var(--ink-muted)] mr-1">
+            Nguồn:
+          </span>
+          {(
+            [
+              { key: 'all', label: 'Tất cả' },
+              { key: 'youtube', label: 'YouTube' },
+              { key: 'tiktok', label: 'TikTok' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              data-testid={`library-source-${opt.key}-btn`}
+              onClick={() => handleSourceSelect(opt.key)}
+              className={`badge-comic text-[10px] py-1 px-2.5 font-black cursor-pointer transition-colors ${
+                activeSource === opt.key
+                  ? opt.key === 'tiktok'
+                    ? 'bg-[#111113] text-white'
+                    : 'badge-comic-yellow text-[#111113]'
+                  : 'badge-comic-white hover:bg-[var(--surface-muted)]'
+              }`}
+            >
+              {opt.label}
             </button>
           ))}
         </div>
@@ -740,6 +792,14 @@ export const LibraryPage: React.FC = () => {
                           <span className="badge-comic badge-comic-blue text-[9px] py-0 px-1.5 font-bold truncate">
                             {a.categoryName || 'Chung'}
                           </span>
+                          {getAudioSourceType(a) === 'tiktok' && (
+                            <span
+                              data-testid="audio-source-tiktok-badge"
+                              className="badge-comic bg-[#111113] text-white text-[8px] py-0 px-1.5 font-black shrink-0"
+                            >
+                              TikTok
+                            </span>
+                          )}
                           {(a.isVIPOnly || a.isVipOnly) && (
                             <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1 font-black">
                               VIP

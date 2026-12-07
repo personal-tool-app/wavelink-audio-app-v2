@@ -10,7 +10,7 @@ import { startBackgroundAudio, stopBackgroundAudio } from '@/lib/backgroundAudio
 import { startBackgroundSleepTimer, stopBackgroundSleepTimer } from '@/lib/sleepTimerWorker';
 import { startMediaSessionKeeper, stopMediaSessionKeeper } from '@/lib/mediaSessionWorker';
 import { queryClient } from '@/lib/queryClient';
-import { formatTime } from '@/lib/utils';
+import { formatTime, getAudioSourceType } from '@/lib/utils';
 import type { UnifiedPlaybackStatus } from '@/lib/playbackContext';
 import { AudioEngineType } from '@/lib/audio/AudioEngine';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
@@ -390,10 +390,13 @@ interface PlayerState {
   sleepTimerEndTimestamp: number | null;
   isSeeking: boolean;
   isSeekLocked: boolean;
+  autoPlayNext: boolean;
 
   // Actions
   setSeekLocked: (locked: boolean) => void;
   toggleSeekLock: () => boolean;
+  setAutoPlayNext: (enabled: boolean) => void;
+  toggleAutoPlayNext: () => boolean;
   setAudioElement: (el: HTMLAudioElement | null) => void;
   setEngineMode: (mode: AudioEngineType) => void;
   fallbackToYouTube: (reason?: string) => void;
@@ -433,6 +436,10 @@ interface PlayerState {
 
 function isStreamEngineActive(state: Pick<PlayerState, 'activeEngine'>): boolean {
   return state.activeEngine === 'stream' && htmlAudioEngine.isReady();
+}
+
+function isTikTokAudio(audio?: AudioItem | null): boolean {
+  return getAudioSourceType(audio) === 'tiktok';
 }
 
 function isEpisodeVipBlocked(audio: AudioItem, episode: Episode): boolean {
@@ -568,6 +575,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   isSeeking: false,
   isSeekLocked:
     typeof localStorage !== 'undefined' && localStorage.getItem('wavelink_seek_locked') === 'true',
+  autoPlayNext:
+    typeof localStorage === 'undefined' ? true : localStorage.getItem('wavelink_auto_play_next') !== 'false',
 
   setSeekLocked: (isSeekLocked: boolean) => {
     if (typeof localStorage !== 'undefined') {
@@ -585,6 +594,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       } catch {}
     }
     set({ isSeekLocked: nextVal });
+    return nextVal;
+  },
+  setAutoPlayNext: (autoPlayNext: boolean) => {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('wavelink_auto_play_next', String(autoPlayNext));
+      } catch {}
+    }
+    set({ autoPlayNext });
+  },
+  toggleAutoPlayNext: () => {
+    const nextVal = !get().autoPlayNext;
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('wavelink_auto_play_next', String(nextVal));
+      } catch {}
+    }
+    set({ autoPlayNext: nextVal });
     return nextVal;
   },
   setYtReady: (isYtReady: boolean) => set({ isYtReady }),
@@ -809,6 +836,32 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     htmlAudioEngine.stop();
     stopBackgroundAudio();
     stopMediaSessionKeeper();
+
+    // TikTok videos cannot be played in YouTube IFrame: keep stream engine and surface recoverable error
+    if (isTikTokAudio(state.currentAudio)) {
+      const errMsg = reason || 'Không thể tải luồng âm thanh TikTok. Vui lòng bấm Thử lại.';
+      set({
+        activeEngine: 'stream',
+        playbackStatus: 'error',
+        isPlaying: false,
+        isBuffering: false,
+        isSwappingToStream: false,
+        isRetrying: false,
+        retryAttempt: 0,
+        bufferingStartedAt: null,
+        playbackError: errMsg,
+      });
+      toast.error(errMsg);
+      updateMediaSession(
+        false,
+        state.currentAudio,
+        state.currentEpisode,
+        state.currentTime,
+        state.duration,
+        state.playbackRate
+      );
+      return;
+    }
 
     // Never fall back to foreground-only YouTube iframe while the PWA/tab is backgrounded on mobile;
     // preserve exact stream position & show recoverable error instead of letting OS kill the audio session.
@@ -1088,11 +1141,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     clearHybridTimers();
 
     const configuredMode = getAudioEngineMode();
+    const isTikTok = isTikTokAudio(audio);
     const canUseStream =
-      configuredMode === 'stream' &&
+      (isTikTok || configuredMode === 'stream') &&
       htmlAudioEngine.isReady() &&
-      audio.streamStatus !== 'FAILED' &&
-      !isVideoStreamFailed(audio.youtubeVideoId);
+      (isTikTok || (audio.streamStatus !== 'FAILED' && !isVideoStreamFailed(audio.youtubeVideoId)));
 
     const isForeground = typeof document === 'undefined' || !document.hidden;
     const hasYouTubeReady = Boolean(
@@ -1102,24 +1155,27 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       canUseStream && htmlAudioEngine.getLoadedVideoId() === audio.youtubeVideoId;
 
     // Hybrid swap: phát tức thì bằng YouTube IFrame khi đổi sang video mới ở foreground trên desktop.
-    // Trên mobile / Android Chrome PWA hoặc khi đã có Direct Stream cache: ưu tiên phát thẳng <audio> để tránh delay YouTube.
+    // Trên mobile / Android Chrome PWA, với TikTok hoặc khi đã có Direct Stream cache: phát thẳng <audio>.
     const hasCachedOrActiveStream =
       sameStreamAlreadyLoaded ||
       htmlAudioEngine.isLoadingVideo(audio.youtubeVideoId) ||
       Boolean(readCachedStreamUrl(audio.youtubeVideoId));
-    const preferDirectStream = shouldPreferDirectStream() || hasCachedOrActiveStream;
+    const preferDirectStream = isTikTok || shouldPreferDirectStream() || hasCachedOrActiveStream;
     const useHybridInstantPlay =
+      !isTikTok &&
       canUseStream &&
       !sameStreamAlreadyLoaded &&
       hasYouTubeReady &&
       isForeground &&
       !preferDirectStream;
 
-    const targetEngine: AudioEngineType = useHybridInstantPlay
-      ? 'youtube'
-      : canUseStream
-        ? 'stream'
-        : 'youtube';
+    const targetEngine: AudioEngineType = isTikTok
+      ? 'stream'
+      : useHybridInstantPlay
+        ? 'youtube'
+        : canUseStream
+          ? 'stream'
+          : 'youtube';
 
     if (targetEngine === 'stream') {
       youtubeAudioEngine.stop();
@@ -1178,8 +1234,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       });
 
       // Chỉ bật YouTube fallback tạm thời trên desktop nếu stream load quá lâu (8s) và đã có sẵn YT player;
-      // trên mobile/PWA tuyệt đối không tải song song YouTube video để tiết kiệm dung lượng 4G.
-      if (!sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground && !shouldPreferDirectStream()) {
+      // trên mobile/PWA hoặc với nguồn TikTok tuyệt đối không tải song song YouTube video.
+      if (!isTikTok && !sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground && !shouldPreferDirectStream()) {
         slowStreamFallbackTimer = setTimeout(() => {
           slowStreamFallbackTimer = null;
           const st = get();
@@ -1600,10 +1656,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
 
     const configuredMode = getAudioEngineMode();
+    const isTikTok = isTikTokAudio(currentAudio);
     if (
-      configuredMode === 'stream' &&
+      (isTikTok || configuredMode === 'stream') &&
       htmlAudioEngine.isReady() &&
-      currentAudio.streamStatus !== 'FAILED'
+      (isTikTok || currentAudio.streamStatus !== 'FAILED')
     ) {
       youtubeAudioEngine.stop();
       set({ activeEngine: 'stream', isSwappingToStream: false });
@@ -2169,6 +2226,30 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return;
     }
 
+    if (!state.autoPlayNext) {
+      if (isStreamEngineActive(state)) {
+        htmlAudioEngine.pause();
+      } else if (ytPlayerInstance && typeof ytPlayerInstance.pauseVideo === 'function') {
+        try {
+          ytPlayerInstance.pauseVideo();
+        } catch {}
+      }
+      stopPolling();
+      stopHeartbeat();
+      stopBackgroundAudio();
+      stopMediaSessionKeeper();
+      set({
+        isPlaying: false,
+        isBuffering: false,
+        playbackStatus: 'ended',
+        isExplicitlyPaused: true,
+        bufferingStartedAt: null,
+      });
+      updateMediaSession(false, currentAudio, currentEpisode, duration, duration, state.playbackRate);
+      toast.info(`Đã phát xong Tập ${currentEpisode.episodeNumber} (Tự động chuyển tập đang tắt).`);
+      return;
+    }
+
     const currentUser = useAuthStore.getState().user;
     const eps = currentAudio.episodes || [];
     const currentIndex = eps.findIndex((e) => e.id === currentEpisode.id);
@@ -2195,19 +2276,25 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         return;
       }
 
-      // Stream mode: seamless virtual chapter transition without pausing or reloading <audio> src
+      // Stream mode: seamless virtual chapter transition without reloading <audio> src
       if (isStreamEngineActive(state)) {
         const nextDur = nextEp.duration || (nextEp.endSeconds - nextEp.startSeconds) || 14400;
+        const nextStartSec = nextEp.startSeconds || 0;
         set({
           currentEpisode: nextEp,
           currentTime: 0,
           duration: nextDur,
           isPlaying: true,
           isExplicitlyPaused: false,
+          playbackStatus: 'playing',
         });
         const curTime = htmlAudioEngine.getTime();
-        if (Math.abs(curTime - (nextEp.startSeconds || 0)) > 2) {
-          htmlAudioEngine.seek(nextEp.startSeconds || 0);
+        if (Math.abs(curTime - nextStartSec) > 2) {
+          htmlAudioEngine.seek(nextStartSec);
+        }
+        // If native <audio> reached EOF (el.ended === true), resume playback explicitly after seeking
+        if (htmlAudioEngine.isEnded()) {
+          void htmlAudioEngine.play(nextStartSec);
         }
         saveProgressFor(currentAudio, nextEp, 0, nextDur, { allowResetToZero: true });
         updateMediaSession(true, currentAudio, nextEp, 0, nextDur, state.playbackRate);
@@ -2217,9 +2304,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const completeSessionId = get().playbackSessionId;
       if (episodeAdvanceTimer) {
         clearTimeout(episodeAdvanceTimer);
-      }
-      episodeAdvanceTimer = setTimeout(() => {
         episodeAdvanceTimer = null;
+      }
+      const isHidden = typeof document !== 'undefined' && document.hidden;
+      if (isHidden) {
+        // Avoid background setTimeout throttling when advancing YouTube episode with screen off / tab hidden
         const latest = get();
         if (
           latest.playbackSessionId === completeSessionId &&
@@ -2228,10 +2317,56 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         ) {
           latest.play(currentAudio, nextEp, 0);
         }
-      }, 1000);
-    } else {
-      get().pause();
+      } else {
+        episodeAdvanceTimer = setTimeout(() => {
+          episodeAdvanceTimer = null;
+          const latest = get();
+          if (
+            latest.playbackSessionId === completeSessionId &&
+            latest.currentAudio?.id === currentAudio.id &&
+            !latest.isExplicitlyPaused
+          ) {
+            latest.play(currentAudio, nextEp, 0);
+          }
+        }, 300);
+      }
+      return;
     }
+
+    // End of current audio's episodes: check if playing inside a Series queue and auto-advance to next part
+    const { currentSeries, seriesQueue } = state;
+    if (currentSeries && seriesQueue.length > 0) {
+      const audioIdx = seriesQueue.findIndex((a) => a.id === currentAudio.id);
+      if (audioIdx !== -1 && audioIdx + 1 < seriesQueue.length) {
+        const nextAudio = seriesQueue[audioIdx + 1];
+        const firstEp = nextAudio.episodes && nextAudio.episodes.length > 0 ? nextAudio.episodes[0] : null;
+        if (firstEp && isEpisodeVipBlocked(nextAudio, firstEp)) {
+          if (isStreamEngineActive(state)) {
+            htmlAudioEngine.pause();
+          } else if (ytPlayerInstance && typeof ytPlayerInstance.pauseVideo === 'function') {
+            try {
+              ytPlayerInstance.pauseVideo();
+            } catch {}
+          }
+          stopPolling();
+          stopHeartbeat();
+          set({ isPlaying: false });
+          if (!currentUser || currentUser.isGuest || currentUser.role === 'GUEST') {
+            toast.info('Phần tiếp theo trong bộ truyện là tập VIP, vui lòng đăng nhập để nghe tiếp!');
+            navigateToAppRoute('/login');
+          } else {
+            toast.error('Phần tiếp theo trong bộ truyện chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!');
+            navigateToAppRoute('/membership');
+          }
+          return;
+        }
+        get().play(nextAudio, firstEp, 0);
+        return;
+      }
+    }
+
+    get().pause();
+    set({ playbackStatus: 'ended' });
   },
 }));
 
@@ -2381,13 +2516,21 @@ htmlAudioEngine.on('rate', (rate) => {
 htmlAudioEngine.on('ended', () => {
   const store = usePlayerStore.getState();
   if (
+    !isAdvancingEpisode &&
     isStreamEngineActive(store) &&
-    store.isPlaying &&
     !store.isExplicitlyPaused &&
+    (store.isPlaying || store.playbackStatus === 'playing' || store.playbackStatus === 'buffering') &&
     store.currentAudio &&
     htmlAudioEngine.getLoadedVideoId() === store.currentAudio.youtubeVideoId
   ) {
-    store.handleEpisodeComplete();
+    isAdvancingEpisode = true;
+    try {
+      store.handleEpisodeComplete();
+    } finally {
+      setTimeout(() => {
+        isAdvancingEpisode = false;
+      }, 400);
+    }
   }
 });
 
@@ -2407,7 +2550,19 @@ htmlAudioEngine.on('error', (err) => {
     return;
   }
   if (err.shouldFallbackToYouTube && store.activeEngine === 'stream') {
-    store.fallbackToYouTube(err.message);
+    if (isTikTokAudio(store.currentAudio)) {
+      const errMsg = err.message || 'Không thể tải luồng âm thanh TikTok. Vui lòng bấm Thử lại.';
+      usePlayerStore.setState({
+        isPlaying: false,
+        isBuffering: false,
+        isRetrying: false,
+        playbackStatus: 'error',
+        playbackError: errMsg,
+      });
+      toast.error(errMsg);
+    } else {
+      store.fallbackToYouTube(err.message);
+    }
   } else if (!err.fatal) {
     toast.info(err.message);
   } else {
