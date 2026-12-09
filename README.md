@@ -25,7 +25,7 @@
 
 ---
 
-## 1. Tổng Quan Trải Nghiệm Người dùng
+## 1. Tổng Quan Trải Nghiệm Người Dùng
 
 **WaveLink Audio** được thiết kế cho người thích nghe truyện dài tập, sách nói và podcast từ YouTube một cách liền mạch trên điện thoại, máy tính bảng và máy tính:
 
