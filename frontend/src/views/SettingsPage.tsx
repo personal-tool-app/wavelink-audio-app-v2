@@ -34,6 +34,7 @@ import {
   Signal,
   Lock,
   Repeat,
+  Loader2,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
@@ -66,7 +67,11 @@ import {
   useUnreadNotificationCount,
 } from '@/hooks/useNotifications';
 import { externalNotificationService } from '@/services/externalNotificationService';
-import { getGoogleClientId } from '@/lib/googleAuth';
+import {
+  ensureGoogleGsiScript,
+  getGoogleClientId,
+  requestGoogleOAuthToken,
+} from '@/lib/googleAuth';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -109,6 +114,7 @@ export const SettingsPage: React.FC = () => {
   const [isClearCacheModalOpen, setIsClearCacheModalOpen] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isLinkingGoogle, setIsLinkingGoogle] = useState(false);
   const [streamQuality, setStreamQualityState] = useState<StreamQuality>(() => getStreamQuality());
   const hasHighAccess = hasHighQualityAccess(user, myMembership);
   const activeQuality: StreamQuality = streamQuality === 'high' && !hasHighAccess ? 'standard' : streamQuality;
@@ -121,6 +127,12 @@ export const SettingsPage: React.FC = () => {
       setStreamQualityState(downgraded);
     }
   }, [hasHighAccess, isInitialized, isLoading, streamQuality]);
+
+  useEffect(() => {
+    if (user && !user.isGuest && !user.googleId && getGoogleClientId()) {
+      void ensureGoogleGsiScript();
+    }
+  }, [user]);
 
   const handleChangeStreamQuality = (nextQuality: StreamQuality) => {
     if (nextQuality === 'high' && !hasHighAccess) {
@@ -246,46 +258,60 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleGoogleLinkClick = () => {
+    if (isLinkingGoogle) return;
     const clientId = getGoogleClientId();
     if (!clientId) {
       toast.error('Chưa cấu hình Google Client ID (VITE_GOOGLE_CLIENT_ID).');
       return;
     }
-    const google = (window as any).google;
-    if (google?.accounts?.oauth2) {
-      const tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: 'email profile openid',
-        callback: async (resp: { access_token?: string; error?: string }) => {
-          if (resp.access_token) {
-            try {
-              toast.info('Đang liên kết tài khoản Google...');
-              const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                headers: { Authorization: `Bearer ${resp.access_token}` },
-              });
-              if (res.ok) {
-                const info = await res.json();
-                await api.user.linkGoogle(
-                  {
-                    googleId: info.sub,
-                    avatarUrl: info.picture,
-                    email: info.email,
-                  },
-                  isLive
-                );
-                await refreshUser();
-                toast.success('Đã liên kết tài khoản Google thành công!');
-              }
-            } catch (err: unknown) {
-              toast.error((err as Error).message || 'Lỗi khi liên kết Google');
-            }
-          } else if (resp.error) {
-            toast.error('Liên kết Google bị hủy: ' + resp.error);
+
+    setIsLinkingGoogle(true);
+    void requestGoogleOAuthToken({
+      clientId,
+      allowFullPageRedirect: false,
+      onSuccess: async ({ accessToken }) => {
+        if (!accessToken) {
+          setIsLinkingGoogle(false);
+          toast.error('Không nhận được access token từ Google.');
+          return;
+        }
+        try {
+          toast.info('Đang liên kết tài khoản Google...');
+          const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!res.ok) {
+            throw new Error('Không thể lấy thông tin tài khoản Google.');
           }
-        },
-      });
-      tokenClient.requestAccessToken({ prompt: 'select_account' });
-    }
+          const info = await res.json();
+          await api.user.linkGoogle(
+            {
+              googleId: info.sub,
+              avatarUrl: info.picture,
+              email: info.email,
+            },
+            isLive
+          );
+          await refreshUser();
+          toast.success('Đã liên kết tài khoản Google thành công!');
+        } catch (err: unknown) {
+          toast.error((err as Error).message || 'Lỗi khi liên kết Google');
+        } finally {
+          setIsLinkingGoogle(false);
+        }
+      },
+      onError: (msg) => {
+        setIsLinkingGoogle(false);
+        toast.error(msg || 'Không thể liên kết Google');
+      },
+      onCancel: (msg) => {
+        setIsLinkingGoogle(false);
+        toast.info(msg);
+      },
+    }).catch((err: unknown) => {
+      setIsLinkingGoogle(false);
+      toast.error((err as Error)?.message || 'Không thể khởi tạo liên kết Google');
+    });
   };
 
   const handleUpdateName = async () => {
@@ -822,27 +848,32 @@ export const SettingsPage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleGoogleLinkClick}
-                    className="btn-comic text-xs py-2 px-4 font-extrabold self-start"
+                    disabled={isLinkingGoogle}
+                    className="btn-comic text-xs py-2 px-4 font-extrabold self-start disabled:opacity-60"
                   >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
-                      />
-                    </svg>
-                    <span>Liên Kết Với Google</span>
+                    {isLinkingGoogle ? (
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                    ) : (
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.66-5.17 3.66-9.17z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.27c-.25-.72-.38-1.49-.38-2.27s.13-1.55.38-2.27V6.58H1.25C.45 8.18 0 9.99 0 12s.45 3.82 1.25 5.42l4.03-3.15z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
+                        />
+                      </svg>
+                    )}
+                    <span>{isLinkingGoogle ? 'Đang kết nối Google...' : 'Liên Kết Với Google'}</span>
                   </button>
                 </div>
               )}

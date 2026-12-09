@@ -19,7 +19,11 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { toast } from '@/components/ui/Toast';
-import { getGoogleClientId } from '@/lib/googleAuth';
+import {
+  ensureGoogleGsiScript,
+  getGoogleClientId,
+  requestGoogleOAuthToken,
+} from '@/lib/googleAuth';
 
 function decodeJwt(token: string) {
   try {
@@ -51,28 +55,22 @@ export const AuthPage: React.FC = () => {
 
   useEffect(() => {
     // Tải Google Identity Services script theo nhu cầu chỉ tại trang Đăng nhập / Đăng ký
-    if (
-      typeof document !== 'undefined' &&
-      !(window as any).google?.accounts?.oauth2 &&
-      !document.getElementById('google-gsi-client-script')
-    ) {
-      const script = document.createElement('script');
-      script.id = 'google-gsi-client-script';
-      script.src = 'https://accounts.google.com/gsi/client';
-      script.async = true;
-      script.defer = true;
-      document.head.appendChild(script);
-    }
+    void ensureGoogleGsiScript();
 
     if (window.location.hash) {
       const hashParams = new URLSearchParams(window.location.hash.substring(1));
       const idToken = hashParams.get('id_token');
       const accessToken = hashParams.get('access_token');
+      const oauthError = hashParams.get('error');
+      const oauthErrorDesc = hashParams.get('error_description');
       if (idToken || accessToken) {
         handleGoogleSuccess({
           credential: idToken || undefined,
           accessToken: accessToken || undefined,
         });
+        window.history.replaceState(null, '', window.location.pathname);
+      } else if (oauthError) {
+        toast.error(oauthErrorDesc || oauthError);
         window.history.replaceState(null, '', window.location.pathname);
       }
     }
@@ -127,63 +125,19 @@ export const AuthPage: React.FC = () => {
   };
 
   const handleGoogleCustomClick = () => {
-    const google = (window as any).google;
     const clientId = getGoogleClientId();
     if (!clientId) {
       toast.error('Chưa cấu hình Google Client ID (VITE_GOOGLE_CLIENT_ID). Vui lòng đăng nhập bằng tài khoản/mật khẩu.');
       return;
     }
 
-    if (google?.accounts?.oauth2) {
-      const tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: 'email profile openid',
-        callback: (resp: { access_token?: string; error?: string }) => {
-          if (resp.access_token) {
-            handleGoogleSuccess({ accessToken: resp.access_token });
-          } else if (resp.error) {
-            toast.error('Đăng nhập Google bị hủy: ' + resp.error);
-          }
-        },
-      });
-      tokenClient.requestAccessToken({ prompt: 'select_account' });
-      return;
-    }
-
-    const redirectUri = window.location.origin;
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(
-      redirectUri
-    )}&response_type=token%20id_token&scope=openid%20profile%20email&nonce=${Date.now()}&prompt=select_account`;
-
-    const popup = window.open(authUrl, 'google_login_popup', 'width=520,height=650,left=200,top=100');
-    if (!popup) {
-      window.location.href = authUrl;
-      return;
-    }
-
-    const checkPopup = setInterval(() => {
-      try {
-        if (!popup || popup.closed) {
-          clearInterval(checkPopup);
-          return;
-        }
-        if (popup.location.href.includes(redirectUri) && popup.location.hash) {
-          const hashParams = new URLSearchParams(popup.location.hash.substring(1));
-          const idToken = hashParams.get('id_token');
-          const accessToken = hashParams.get('access_token');
-          clearInterval(checkPopup);
-          popup.close();
-          if (idToken || accessToken) {
-            handleGoogleSuccess({
-              credential: idToken || undefined,
-              accessToken: accessToken || undefined,
-            });
-          }
-        }
-      } catch {
-        // Cross-origin before redirect
-      }
-    }, 500);
+    void requestGoogleOAuthToken({
+      clientId,
+      allowFullPageRedirect: true,
+      onSuccess: (tokens) => handleGoogleSuccess(tokens),
+      onError: (msg) => toast.error(msg || 'Đăng nhập Google thất bại'),
+      onCancel: (msg) => toast.info(msg),
+    });
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
