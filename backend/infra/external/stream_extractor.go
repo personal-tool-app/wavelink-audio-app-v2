@@ -340,6 +340,38 @@ func resolveTargetURLForExtraction(videoID string, opts StreamExtractOptions) (s
 	return "https://www.youtube.com/watch?v=" + videoID, false, nil
 }
 
+// PrepareWritableCookiesFile copies a configured cookies.txt (which may sit on a read-only Docker mount)
+// into a private writable temp file so yt-dlp's exit-time save_cookies() never fails with EROFS
+// or races across concurrent extractions.
+func PrepareWritableCookiesFile(sourcePath string) (string, func(), error) {
+	trimmed := strings.TrimSpace(sourcePath)
+	if trimmed == "" {
+		return "", func() {}, nil
+	}
+	data, err := os.ReadFile(trimmed)
+	if err != nil {
+		return "", func() {}, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return "", func() {}, nil
+	}
+	tmp, err := os.CreateTemp("", "wavelink-ytdlp-cookies-*.txt")
+	if err != nil {
+		return "", func() {}, err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", func() {}, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", func() {}, err
+	}
+	return tmpPath, func() { _ = os.Remove(tmpPath) }, nil
+}
+
 func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error) {
 	return e.ExtractWithOptions(ctx, videoID, StreamExtractOptions{Quality: e.DefaultQuality})
 }
@@ -385,8 +417,14 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 		}
 	}
 	if e.CookiesFile != "" {
-		if _, err := os.Stat(e.CookiesFile); err == nil {
-			args = append(args, "--cookies", e.CookiesFile)
+		tempCookies, cleanupCookies, cookieErr := PrepareWritableCookiesFile(e.CookiesFile)
+		if cookieErr != nil {
+			if !os.IsNotExist(cookieErr) {
+				return nil, fmt.Errorf("failed to prepare cookies file %q: %w", e.CookiesFile, cookieErr)
+			}
+		} else if tempCookies != "" {
+			defer cleanupCookies()
+			args = append(args, "--cookies", tempCookies)
 		}
 	}
 	args = append(args, "--", targetURL)

@@ -2,6 +2,11 @@ package external_test
 
 import (
 	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -272,5 +277,129 @@ func TestTikTokValidationAndInnertubeSkip(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatalf("expected InnertubeStreamExtractor to skip TikTok stream with error")
+	}
+}
+
+func TestPrepareWritableCookiesFile(t *testing.T) {
+	// 1. Empty path returns empty string and nil error
+	path, cleanup, err := external.PrepareWritableCookiesFile("   ")
+	if err != nil || path != "" {
+		t.Fatalf("expected empty path/nil err for blank input, got path=%q err=%v", path, err)
+	}
+	cleanup()
+
+	// 2. Missing file returns IsNotExist
+	missing := filepath.Join(t.TempDir(), "missing.txt")
+	_, cleanup, err = external.PrepareWritableCookiesFile(missing)
+	if !os.IsNotExist(err) {
+		t.Fatalf("expected os.IsNotExist for missing file, got %v", err)
+	}
+	cleanup()
+
+	// 3. Whitespace-only file returns empty path so yt-dlp does not fail on empty jar
+	emptyFile := filepath.Join(t.TempDir(), "empty.txt")
+	if err := os.WriteFile(emptyFile, []byte("   \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path, cleanup, err = external.PrepareWritableCookiesFile(emptyFile)
+	if err != nil || path != "" {
+		t.Fatalf("expected empty path/nil err for whitespace file, got path=%q err=%v", path, err)
+	}
+	cleanup()
+
+	// 4. Read-only cookies file produces a distinct writable temp copy that cleans up cleanly
+	srcFile := filepath.Join(t.TempDir(), "cookies.txt")
+	content := "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSAPISID\tabc123\n"
+	if err := os.WriteFile(srcFile, []byte(content), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	tempPath, cleanup, err := external.PrepareWritableCookiesFile(srcFile)
+	if err != nil {
+		t.Fatalf("PrepareWritableCookiesFile failed: %v", err)
+	}
+	if tempPath == "" || tempPath == srcFile {
+		t.Fatalf("expected distinct temp file path, got %q", tempPath)
+	}
+	gotBytes, err := os.ReadFile(tempPath)
+	if err != nil || string(gotBytes) != content {
+		t.Fatalf("unexpected temp cookie content: %q err=%v", string(gotBytes), err)
+	}
+	if err := os.WriteFile(tempPath, []byte(content+"# updated\n"), 0o600); err != nil {
+		t.Fatalf("expected temp cookies file to be writable, got %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("expected cleanup to remove temp file %q, stat err=%v", tempPath, err)
+	}
+}
+
+func TestYtDlpExtractor_UsesWritableTempCookiesCopy(t *testing.T) {
+	dir := t.TempDir()
+	srcCookies := filepath.Join(dir, "cookies.txt")
+	cookieBody := "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\txyz\n"
+	if err := os.WriteFile(srcCookies, []byte(cookieBody), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a tiny cross-platform mock yt-dlp executable that writes back to --cookies (like save_cookies)
+	recordedCookiePathFile := filepath.Join(dir, "used_cookie_path.txt")
+	mockSrc := filepath.Join(dir, "main.go")
+	mockProgram := `package main
+import (
+	"fmt"
+	"os"
+)
+func main() {
+	var cookiePath string
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "--cookies" {
+			cookiePath = os.Args[i+1]
+		}
+	}
+	if cookiePath == "" {
+		fmt.Fprintln(os.Stderr, "missing --cookies arg")
+		os.Exit(2)
+	}
+	_ = os.WriteFile(` + "`" + recordedCookiePathFile + "`" + `, []byte(cookiePath), 0o600)
+	if err := os.WriteFile(cookiePath, []byte("# updated cookie jar\n"), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "save_cookies failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Print(` + "`" + `{"url":"https://rr1.googlevideo.com/videoplayback?itag=139&clen=12345","ext":"m4a","protocol":"https","filesize":12345,"duration":60.0,"format_id":"139","abr":48.0}` + "`" + `)
+}
+`
+	if err := os.WriteFile(mockSrc, []byte(mockProgram), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mockBin := filepath.Join(dir, "mock-yt-dlp")
+	if runtime.GOOS == "windows" {
+		mockBin += ".exe"
+	}
+	buildCmd := exec.Command("go", "build", "-o", mockBin, mockSrc)
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to build mock yt-dlp: %v\n%s", err, string(out))
+	}
+
+	ex := external.NewYtDlpExtractor(mockBin, srcCookies, "", 1, time.Hour)
+	info, err := ex.ExtractWithOptions(context.Background(), "qaTA9b1ckoE", external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	})
+	if err != nil {
+		t.Fatalf("expected ExtractWithOptions to succeed with read-only source cookies, got: %v", err)
+	}
+	if info == nil || info.Itag != 139 || !strings.Contains(info.URL, "googlevideo.com") {
+		t.Fatalf("unexpected extracted info: %+v", info)
+	}
+
+	usedCookieBytes, err := os.ReadFile(recordedCookiePathFile)
+	if err != nil {
+		t.Fatalf("expected mock yt-dlp to record --cookies path: %v", err)
+	}
+	usedCookiePath := strings.TrimSpace(string(usedCookieBytes))
+	if usedCookiePath == "" || usedCookiePath == srcCookies {
+		t.Fatalf("expected yt-dlp to receive temp cookies copy, got %q", usedCookiePath)
+	}
+	if _, err := os.Stat(usedCookiePath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp cookies file %q to be deleted after extraction, stat err=%v", usedCookiePath, err)
 	}
 }

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -143,8 +142,10 @@ func fetchTikTokMetadataViaYtDlp(ctx context.Context, targetURL, ytDlpPath, cook
 		"-j",
 	}
 	if trimmedCookies := strings.TrimSpace(cookiesFile); trimmedCookies != "" {
-		if _, err := os.Stat(trimmedCookies); err == nil {
-			args = append(args, "--cookies", trimmedCookies)
+		tempCookies, cleanupCookies, cookieErr := PrepareWritableCookiesFile(trimmedCookies)
+		if cookieErr == nil && tempCookies != "" {
+			defer cleanupCookies()
+			args = append(args, "--cookies", tempCookies)
 		}
 	}
 	args = append(args, "--", targetURL)
