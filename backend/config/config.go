@@ -63,6 +63,7 @@ type Config struct {
 	StreamChunkSizeBytes       int64
 	YtDlpPath                  string
 	YtDlpCookiesFile           string
+	YtDlpPotProviderURL        string
 	StreamAudioFormat          string
 	StreamHighAudioFormat      string
 	StreamHighM4AFormat        string
@@ -185,6 +186,7 @@ func Load() *Config {
 		StreamChunkSizeBytes:       getEnvInt64("STREAM_CHUNK_SIZE_BYTES", 1*1024*1024),
 		YtDlpPath:                  getEnv("YTDLP_PATH", "yt-dlp"),
 		YtDlpCookiesFile:           getEnv("YTDLP_COOKIES_FILE", ""),
+		YtDlpPotProviderURL:        getEnv("YTDLP_POT_PROVIDER_URL", ""),
 		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", DefaultStandardAudioFormat),
 		StreamHighAudioFormat:      getEnv("STREAM_HIGH_AUDIO_FORMAT", DefaultHighAudioFormat),
 		StreamHighM4AFormat:        getEnv("STREAM_HIGH_M4A_FORMAT", DefaultHighM4AFormat),

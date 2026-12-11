@@ -40,13 +40,14 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
 # STAGE 2: Minimal Distroless / Alpine Runner
 FROM alpine:3.21 AS runner
 
-# Chứng chỉ SSL gốc + python3 + nodejs (>=22 trên Alpine 3.21) + yt-dlp + yt-dlp-ejs cho Direct Audio Stream Proxy
+# Chứng chỉ SSL gốc + python3 + nodejs (>=22 trên Alpine 3.21) + yt-dlp + yt-dlp-ejs + bgutil-ytdlp-pot-provider cho Direct Audio Stream Proxy
 RUN apk add --no-cache ca-certificates tzdata curl python3 py3-pip nodejs && \
     update-ca-certificates && \
-    pip3 install --no-cache-dir --break-system-packages yt-dlp yt-dlp-ejs && \
+    pip3 install --no-cache-dir --break-system-packages yt-dlp yt-dlp-ejs bgutil-ytdlp-pot-provider && \
+    pip3 show bgutil-ytdlp-pot-provider > /dev/null && \
     apk del --no-cache py3-pip && \
     node --version && \
-    python3 -c "import yt_dlp_ejs; print('yt-dlp-ejs ready')" && \
+    python3 -c "import yt_dlp_ejs, yt_dlp_plugins.extractor; print('yt-dlp-ejs & bgutil ready')" && \
     yt-dlp --version
 
 # Tạo user không có đặc quyền root để bảo mật tối đa

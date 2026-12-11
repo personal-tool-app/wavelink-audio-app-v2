@@ -195,6 +195,7 @@ func computeEffectiveExpiry(rawURL string, ttl time.Duration) time.Time {
 type YtDlpExtractor struct {
 	Path           string
 	CookiesFile    string
+	PotProviderURL string
 	JSRuntimes     string
 	Format         string
 	HighFormat     string
@@ -280,6 +281,18 @@ func (e *YtDlpExtractor) effectiveJSRuntimes() string {
 		return "node"
 	}
 	return ""
+}
+
+func (e *YtDlpExtractor) effectivePotProviderURL() string {
+	raw := strings.TrimRight(strings.TrimSpace(e.PotProviderURL), "/")
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return raw
 }
 
 type ytDlpJSON struct {
@@ -414,6 +427,9 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 	if !isTikTok {
 		if jsRuntime := e.effectiveJSRuntimes(); jsRuntime != "" {
 			args = append(args, "--js-runtimes", jsRuntime)
+		}
+		if potURL := e.effectivePotProviderURL(); potURL != "" {
+			args = append(args, "--extractor-args", "youtubepot-bgutilhttp:base_url="+potURL)
 		}
 	}
 	if e.CookiesFile != "" {
@@ -814,6 +830,7 @@ func NewDefaultStreamExtractor(cfg *config.Config) StreamExtractor {
 		ttl = 210 * time.Minute
 	}
 	ytdlp := NewYtDlpExtractor(cfg.YtDlpPath, cfg.YtDlpCookiesFile, cfg.StreamAudioFormat, cfg.StreamMaxConcurrentExtract, ttl)
+	ytdlp.PotProviderURL = strings.TrimSpace(cfg.YtDlpPotProviderURL)
 	if strings.TrimSpace(cfg.StreamHighAudioFormat) != "" {
 		ytdlp.HighFormat = strings.TrimSpace(cfg.StreamHighAudioFormat)
 	}

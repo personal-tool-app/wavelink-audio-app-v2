@@ -79,16 +79,33 @@ get_env_val() {
 CFG_PROFILES=$(get_env_val "COMPOSE_PROFILES" "")
 GHCR_USER=$(get_env_val "GHCR_USERNAME" "")
 GHCR_PASS=$(get_env_val "GHCR_TOKEN" "")
+POT_URL=$(get_env_val "YTDLP_POT_PROVIDER_URL" "")
+
+HAS_POT=false
+POT_LABEL=""
+CFG_PROFILES_COMPACT=",${CFG_PROFILES// /},"
+if [[ "$CFG_PROFILES_COMPACT" == *",pot,"* ]] || [[ -n "$POT_URL" ]]; then
+    HAS_POT=true
+    POT_LABEL=" + PO Token Provider"
+fi
 
 PROFILE_FLAG=""
 if [[ "$MODE" == "--mode=fullstack" || "$MODE" == "fullstack" ]]; then
     PROFILE_FLAG="--profile fullstack"
     CFG_PROFILES="fullstack"
-    echo "⚙️  Chế độ: FULLSTACK (Frontend Nginx + Backend Go + MySQL)"
+    if [ "$HAS_POT" = true ]; then
+        PROFILE_FLAG="--profile fullstack --profile pot"
+        CFG_PROFILES="fullstack,pot"
+    fi
+    echo "⚙️  Chế độ: FULLSTACK (Frontend Nginx + Backend Go + MySQL${POT_LABEL})"
 elif [[ "$MODE" == "--mode=api" || "$MODE" == "api" ]]; then
     export COMPOSE_PROFILES=""
     CFG_PROFILES=""
-    echo "⚙️  Chế độ: API ONLY (Backend Go + MySQL)"
+    if [ "$HAS_POT" = true ]; then
+        PROFILE_FLAG="--profile pot"
+        CFG_PROFILES="pot"
+    fi
+    echo "⚙️  Chế độ: API ONLY (Backend Go + MySQL${POT_LABEL})"
 else
     echo "⚙️  Chế độ: Theo COMPOSE_PROFILES trong $ENV_FILE (${CFG_PROFILES:-api-only})"
 fi

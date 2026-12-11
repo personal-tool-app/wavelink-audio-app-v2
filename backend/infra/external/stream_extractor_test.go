@@ -403,3 +403,71 @@ func main() {
 		t.Fatalf("expected temp cookies file %q to be deleted after extraction, stat err=%v", usedCookiePath, err)
 	}
 }
+
+func TestYtDlpExtractor_PotProviderArgsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	argsLogFile := filepath.Join(dir, "args.txt")
+	mockSrc := filepath.Join(dir, "main.go")
+	mockProgram := `package main
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+func main() {
+	_ = os.WriteFile(` + "`" + argsLogFile + "`" + `, []byte(strings.Join(os.Args[1:], "\n")), 0o600)
+	fmt.Print(` + "`" + `{"url":"https://rr1.googlevideo.com/videoplayback?itag=139&clen=12345","ext":"m4a","protocol":"https","filesize":12345,"duration":60.0,"format_id":"139","abr":48.0}` + "`" + `)
+}
+`
+	if err := os.WriteFile(mockSrc, []byte(mockProgram), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mockBin := filepath.Join(dir, "mock-yt-dlp-pot")
+	if runtime.GOOS == "windows" {
+		mockBin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", mockBin, mockSrc).CombinedOutput(); err != nil {
+		t.Fatalf("failed to build mock yt-dlp: %v\n%s", err, string(out))
+	}
+
+	// 1. Valid http URL with trailing slash trims slash and passes youtubepot-bgutilhttp:base_url
+	ex := external.NewYtDlpExtractor(mockBin, "", "", 1, time.Hour)
+	ex.PotProviderURL = " http://pot-provider:4416/ "
+	if _, err := ex.ExtractWithOptions(context.Background(), "qaTA9b1ckoE", external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	}); err != nil {
+		t.Fatalf("ExtractWithOptions failed: %v", err)
+	}
+	rawArgs, err := os.ReadFile(argsLogFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsStr := string(rawArgs)
+	if !strings.Contains(argsStr, "--extractor-args\nyoutubepot-bgutilhttp:base_url=http://pot-provider:4416") {
+		t.Fatalf("expected bgutil extractor-args in args, got:\n%s", argsStr)
+	}
+
+	// 2. TikTok stream does NOT receive YouTube PO token extractor args
+	if _, err := ex.ExtractWithOptions(context.Background(), "tt_7345678901234567890", external.StreamExtractOptions{
+		SourceType: "tiktok",
+		SourceURL:  "https://www.tiktok.com/@a/video/7345678901234567890",
+	}); err != nil {
+		t.Fatalf("TikTok ExtractWithOptions failed: %v", err)
+	}
+	rawTikTokArgs, _ := os.ReadFile(argsLogFile)
+	if strings.Contains(string(rawTikTokArgs), "youtubepot-bgutilhttp") {
+		t.Fatalf("did not expect YouTube POT args for TikTok stream, got:\n%s", string(rawTikTokArgs))
+	}
+
+	// 3. Invalid scheme is ignored safely without injecting malformed args
+	ex.PotProviderURL = "javascript:alert(1)"
+	if _, err := ex.ExtractWithOptions(context.Background(), "qaTA9b1ckoE", external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	}); err != nil {
+		t.Fatalf("ExtractWithOptions with invalid POT URL failed: %v", err)
+	}
+	rawInvalidArgs, _ := os.ReadFile(argsLogFile)
+	if strings.Contains(string(rawInvalidArgs), "youtubepot-bgutilhttp") {
+		t.Fatalf("did not expect invalid POT URL to inject args, got:\n%s", string(rawInvalidArgs))
+	}
+}

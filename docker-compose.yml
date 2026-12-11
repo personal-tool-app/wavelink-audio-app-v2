@@ -79,6 +79,7 @@ services:
       - STREAM_SAVER_M4A_FORMAT=${STREAM_SAVER_M4A_FORMAT:-bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]}
       - STREAM_BASE_URL=${STREAM_BASE_URL:-}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
+      - YTDLP_POT_PROVIDER_URL=${YTDLP_POT_PROVIDER_URL:-}
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - GOMEMLIMIT=${GOMEMLIMIT:-128MiB}
       - GOGC=${GOGC:-75}
@@ -235,6 +236,7 @@ services:
       - STREAM_SAVER_AUDIO_FORMAT=${STREAM_SAVER_AUDIO_FORMAT:-bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=58]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]}
       - STREAM_SAVER_M4A_FORMAT=${STREAM_SAVER_M4A_FORMAT:-bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
+      - YTDLP_POT_PROVIDER_URL=${YTDLP_POT_PROVIDER_URL:-}
       - GOMEMLIMIT=${GOMEMLIMIT:-128MiB}
       - GOGC=${GOGC:-75}
     networks:
@@ -259,7 +261,45 @@ services:
         max-file: "3"
 
   # ============================================================================
-  # 5. CLOUDFLARE NAMED TUNNEL (Optional Zero Trust Tunnel)
+  # 5. BGUTIL PO TOKEN PROVIDER (YouTube BotGuard / PO Token HTTP Sidecar)
+  # Profile: pot, all
+  # ============================================================================
+  pot-provider:
+    profiles:
+      - pot
+      - all
+    image: ${POT_PROVIDER_IMAGE:-brainicism/bgutil-ytdlp-pot-provider:latest}
+    container_name: wavelink-pot-provider
+    restart: unless-stopped
+    init: true
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=wavelink"
+    ports:
+      - "${POT_PROVIDER_BIND_IP:-127.0.0.1}:${POT_PROVIDER_PORT:-4416}:4416"
+    networks:
+      - wavelink-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4416/ping').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+        reservations:
+          memory: 64M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ============================================================================
+  # 6. CLOUDFLARE NAMED TUNNEL (Optional Zero Trust Tunnel)
   # Profile: tunnel, all
   # ============================================================================
   cloudflared:
@@ -281,7 +321,7 @@ services:
         max-file: "2"
 
   # ============================================================================
-  # 6. WATCHTOWER (Optional Auto-CD for Home Server / VPS)
+  # 7. WATCHTOWER (Optional Auto-CD for Home Server / VPS)
   # Profile: watchtower, all
   # ============================================================================
   watchtower:
