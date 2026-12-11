@@ -64,6 +64,7 @@ type Config struct {
 	YtDlpPath                  string
 	YtDlpCookiesFile           string
 	YtDlpPotProviderURL        string
+	YtDlpProxy                 string
 	StreamAudioFormat          string
 	StreamHighAudioFormat      string
 	StreamHighM4AFormat        string
@@ -187,6 +188,7 @@ func Load() *Config {
 		YtDlpPath:                  getEnv("YTDLP_PATH", "yt-dlp"),
 		YtDlpCookiesFile:           getEnv("YTDLP_COOKIES_FILE", ""),
 		YtDlpPotProviderURL:        getEnv("YTDLP_POT_PROVIDER_URL", ""),
+		YtDlpProxy:                 getEnv("YTDLP_PROXY", ""),
 		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", DefaultStandardAudioFormat),
 		StreamHighAudioFormat:      getEnv("STREAM_HIGH_AUDIO_FORMAT", DefaultHighAudioFormat),
 		StreamHighM4AFormat:        getEnv("STREAM_HIGH_M4A_FORMAT", DefaultHighM4AFormat),

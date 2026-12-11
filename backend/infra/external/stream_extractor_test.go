@@ -471,3 +471,94 @@ func main() {
 		t.Fatalf("did not expect invalid POT URL to inject args, got:\n%s", string(rawInvalidArgs))
 	}
 }
+
+func TestProxyURLParsingMaskingAndYtDlpArgs(t *testing.T) {
+	// 1. ParseProxyURL validation
+	if parsed, err := external.ParseProxyURL("  "); err != nil || parsed != nil {
+		t.Fatalf("expected nil/nil for blank proxy, got parsed=%v err=%v", parsed, err)
+	}
+	parsedSocks, err := external.ParseProxyURL("SOCKS5H://warp:9091")
+	if err != nil || parsedSocks == nil || parsedSocks.String() != "socks5h://warp:9091" {
+		t.Fatalf("expected normalized socks5h URL, got %v err=%v", parsedSocks, err)
+	}
+	if _, err := external.ParseProxyURL("ftp://proxy.local:21"); err == nil {
+		t.Fatalf("expected error for unsupported proxy scheme")
+	}
+	if _, err := external.ParseProxyURL("socks5://"); err == nil {
+		t.Fatalf("expected error for missing proxy host")
+	}
+	if _, err := external.ParseProxyURL("http://proxy:8080\n--evil"); err == nil {
+		t.Fatalf("expected error for newline in proxy URL")
+	}
+
+	// 2. MaskProxyURL redacts password
+	masked := external.MaskProxyURL("http://alice:superSecretPass@proxy.example.com:8080")
+	if strings.Contains(masked, "superSecretPass") || !strings.Contains(masked, "alice:") || !strings.Contains(masked, "proxy.example.com:8080") {
+		t.Fatalf("expected masked proxy URL to redact password, got %q", masked)
+	}
+
+	// 3. YtDlpExtractor passes --proxy for valid proxy URL and skips invalid proxy URL
+	dir := t.TempDir()
+	argsLogFile := filepath.Join(dir, "proxy_args.txt")
+	mockSrc := filepath.Join(dir, "main.go")
+	mockProgram := `package main
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+func main() {
+	_ = os.WriteFile(` + "`" + argsLogFile + "`" + `, []byte(strings.Join(os.Args[1:], "\n")), 0o600)
+	fmt.Print(` + "`" + `{"url":"https://rr1.googlevideo.com/videoplayback?itag=139&clen=12345","ext":"m4a","protocol":"https","filesize":12345,"duration":60.0,"format_id":"139","abr":48.0}` + "`" + `)
+}
+`
+	if err := os.WriteFile(mockSrc, []byte(mockProgram), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mockBin := filepath.Join(dir, "mock-yt-dlp-proxy")
+	if runtime.GOOS == "windows" {
+		mockBin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", mockBin, mockSrc).CombinedOutput(); err != nil {
+		t.Fatalf("failed to build mock yt-dlp: %v\n%s", err, string(out))
+	}
+
+	ex := external.NewYtDlpExtractor(mockBin, "", "", 1, time.Hour)
+	ex.ProxyURL = "SOCKS5H://warp:9091"
+	if _, err := ex.ExtractWithOptions(context.Background(), "9ZIrbMw1G7A", external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	}); err != nil {
+		t.Fatalf("ExtractWithOptions with proxy failed: %v", err)
+	}
+	rawArgs, err := os.ReadFile(argsLogFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawArgs), "--proxy\nsocks5h://warp:9091") {
+		t.Fatalf("expected --proxy socks5h://warp:9091 in args, got:\n%s", string(rawArgs))
+	}
+
+	// TikTok also uses --proxy so upstream fetch IP stays consistent
+	if _, err := ex.ExtractWithOptions(context.Background(), "tt_7345678901234567890", external.StreamExtractOptions{
+		SourceType: "tiktok",
+		SourceURL:  "https://www.tiktok.com/@a/video/7345678901234567890",
+	}); err != nil {
+		t.Fatalf("TikTok ExtractWithOptions with proxy failed: %v", err)
+	}
+	rawTikTokArgs, _ := os.ReadFile(argsLogFile)
+	if !strings.Contains(string(rawTikTokArgs), "--proxy\nsocks5h://warp:9091") {
+		t.Fatalf("expected TikTok extraction to also use --proxy, got:\n%s", string(rawTikTokArgs))
+	}
+
+	// Invalid proxy scheme is safely omitted
+	ex.ProxyURL = "ftp://invalid:21"
+	if _, err := ex.ExtractWithOptions(context.Background(), "9ZIrbMw1G7A", external.StreamExtractOptions{
+		Quality: external.StreamQualitySaver,
+	}); err != nil {
+		t.Fatalf("ExtractWithOptions with invalid proxy failed: %v", err)
+	}
+	rawInvalidArgs, _ := os.ReadFile(argsLogFile)
+	if strings.Contains(string(rawInvalidArgs), "--proxy") {
+		t.Fatalf("did not expect invalid proxy to inject --proxy arg, got:\n%s", string(rawInvalidArgs))
+	}
+}

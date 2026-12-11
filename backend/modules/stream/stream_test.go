@@ -581,3 +581,78 @@ func TestStreamHandlerTikTokTokenAndUpstreamHeaders(t *testing.T) {
 		t.Fatalf("upstream headers were not forwarded: referer=%q ua=%q cookie=%q", gotReferer, gotUA, gotCookie)
 	}
 }
+
+func TestStreamHandlerSetProxyURL_RoutesUpstreamViaProxy(t *testing.T) {
+	payload := bytes.Repeat([]byte("P"), 1024)
+	var proxiedHits atomic.Int32
+	var directHits atomic.Int32
+
+	// Direct upstream server that must NOT be hit directly while valid proxy is active
+	directUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-511/%d", len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[:512])
+	}))
+	defer directUpstream.Close()
+
+	// HTTP proxy server capturing outbound requests from stream.Handler.upstreamClient
+	proxyServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxiedHits.Add(1)
+		if !strings.Contains(r.URL.String(), "upstream-media.example") {
+			t.Errorf("expected proxied request target URL, got %q", r.URL.String())
+		}
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-511/%d", len(payload)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(payload[:512])
+	}))
+	defer proxyServer.Close()
+
+	ext := &stubExtractor{
+		fn: func(ctx context.Context, videoID string) (*external.AudioStreamInfo, error) {
+			return &external.AudioStreamInfo{
+				VideoID:       videoID,
+				URL:           "http://upstream-media.example/audio.m4a",
+				MIME:          "audio/mp4",
+				ContentLength: int64(len(payload)),
+				Itag:          139,
+				ExpiresAt:     time.Now().UTC().Add(time.Hour),
+			}, nil
+		},
+	}
+
+	tokens := stream.NewTokenManager("proxy-stream-secret")
+	cache := stream.NewURLCache(ext, time.Hour, 50)
+	limiter := stream.NewConcurrencyLimiter(4)
+	h := stream.NewHandler(tokens, cache, limiter, "*", 1024*1024)
+	h.SetProxyURL(proxyServer.URL)
+
+	tok, _, err := tokens.Generate("dQw4w9WgXcQ", 99, 1, "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/stream/dQw4w9WgXcQ?st="+tok, nil)
+	req.Header.Set("Range", "bytes=0-511")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+
+	if w.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 via proxy, got %d: %s", w.Code, w.Body.String())
+	}
+	if proxiedHits.Load() != 1 || directHits.Load() != 0 {
+		t.Fatalf("expected proxyHits=1 directHits=0, got proxy=%d direct=%d", proxiedHits.Load(), directHits.Load())
+	}
+
+	// Invalid proxy URL must be ignored safely without overwriting working direct/previous client
+	h.SetProxyURL("ftp://invalid-proxy:21")
+	w2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/stream/dQw4w9WgXcQ?st="+tok, nil)
+	req2.Header.Set("Range", "bytes=0-511")
+	h.ServeHTTP(w2, req2)
+	if w2.Code != http.StatusPartialContent || proxiedHits.Load() != 2 {
+		t.Fatalf("expected invalid SetProxyURL to keep previous proxy client intact, status=%d hits=%d", w2.Code, proxiedHits.Load())
+	}
+}

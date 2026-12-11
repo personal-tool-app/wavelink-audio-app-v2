@@ -54,6 +54,7 @@ func main() {
 	streamLimiter := stream.NewConcurrencyLimiter(cfg.StreamMaxConcurrentPerUser)
 	streamHandler := stream.NewHandler(streamTokens, streamCache, streamLimiter, cfg.AllowedOrigins, cfg.StreamChunkSizeBytes)
 	streamHandler.SetDefaultQuality(cfg.StreamDefaultQuality)
+	streamHandler.SetProxyURL(cfg.YtDlpProxy)
 
 	router := server.SetupRouterWithStream(cfg, db, &server.StreamDeps{
 		Tokens:    streamTokens,

@@ -196,6 +196,7 @@ type YtDlpExtractor struct {
 	Path           string
 	CookiesFile    string
 	PotProviderURL string
+	ProxyURL       string
 	JSRuntimes     string
 	Format         string
 	HighFormat     string
@@ -293,6 +294,14 @@ func (e *YtDlpExtractor) effectivePotProviderURL() string {
 		return ""
 	}
 	return raw
+}
+
+func (e *YtDlpExtractor) effectiveProxyURL() string {
+	parsed, err := ParseProxyURL(e.ProxyURL)
+	if err != nil || parsed == nil {
+		return ""
+	}
+	return parsed.String()
 }
 
 type ytDlpJSON struct {
@@ -432,6 +441,9 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 			args = append(args, "--extractor-args", "youtubepot-bgutilhttp:base_url="+potURL)
 		}
 	}
+	if proxyURL := e.effectiveProxyURL(); proxyURL != "" {
+		args = append(args, "--proxy", proxyURL)
+	}
 	if e.CookiesFile != "" {
 		tempCookies, cleanupCookies, cookieErr := PrepareWritableCookiesFile(e.CookiesFile)
 		if cookieErr != nil {
@@ -510,11 +522,16 @@ type InnertubeStreamExtractor struct {
 
 // NewInnertubeStreamExtractor creates an Innertube fallback extractor.
 func NewInnertubeStreamExtractor(urlTTL time.Duration) *InnertubeStreamExtractor {
+	return NewInnertubeStreamExtractorWithProxy(urlTTL, "")
+}
+
+// NewInnertubeStreamExtractorWithProxy creates an Innertube fallback extractor routed through an optional proxy.
+func NewInnertubeStreamExtractorWithProxy(urlTTL time.Duration, rawProxy string) *InnertubeStreamExtractor {
 	if urlTTL <= 0 {
 		urlTTL = 210 * time.Minute
 	}
 	return &InnertubeStreamExtractor{
-		Client:   &http.Client{Timeout: 8 * time.Second},
+		Client:   NewProxyHTTPClient(rawProxy, 8*time.Second),
 		URLTTL:   urlTTL,
 		Endpoint: "https://www.youtube.com/youtubei/v1/player",
 	}
@@ -831,6 +848,7 @@ func NewDefaultStreamExtractor(cfg *config.Config) StreamExtractor {
 	}
 	ytdlp := NewYtDlpExtractor(cfg.YtDlpPath, cfg.YtDlpCookiesFile, cfg.StreamAudioFormat, cfg.StreamMaxConcurrentExtract, ttl)
 	ytdlp.PotProviderURL = strings.TrimSpace(cfg.YtDlpPotProviderURL)
+	ytdlp.ProxyURL = strings.TrimSpace(cfg.YtDlpProxy)
 	if strings.TrimSpace(cfg.StreamHighAudioFormat) != "" {
 		ytdlp.HighFormat = strings.TrimSpace(cfg.StreamHighAudioFormat)
 	}
@@ -847,7 +865,7 @@ func NewDefaultStreamExtractor(cfg *config.Config) StreamExtractor {
 	return &MultiExtractor{
 		Extractors: []StreamExtractor{
 			ytdlp,
-			NewInnertubeStreamExtractor(ttl),
+			NewInnertubeStreamExtractorWithProxy(ttl, cfg.YtDlpProxy),
 		},
 	}
 }

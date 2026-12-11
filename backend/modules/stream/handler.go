@@ -74,6 +74,23 @@ func (h *Handler) SetUpstreamClient(client *http.Client) {
 	}
 }
 
+// SetProxyURL routes upstream CDN audio fetches through the configured proxy so the CDN sees the same IP used during extraction.
+func (h *Handler) SetProxyURL(rawProxy string) {
+	trimmed := strings.TrimSpace(rawProxy)
+	transport, err := external.NewProxyTransport(trimmed)
+	if err != nil {
+		slog.Warn("invalid stream upstream proxy URL; falling back to direct connection", "proxy", external.MaskProxyURL(trimmed), "error", err)
+		return
+	}
+	h.upstreamClient = &http.Client{
+		Timeout:   0, // Never impose a total request timeout on long audio streams
+		Transport: transport,
+	}
+	if trimmed != "" {
+		slog.Info("stream upstream proxy configured", "proxy", external.MaskProxyURL(trimmed))
+	}
+}
+
 // Stats returns live atomic stream metrics.
 func (h *Handler) Stats() *Stats {
 	return h.stats

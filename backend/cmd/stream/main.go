@@ -36,6 +36,7 @@ func main() {
 	limiter := stream.NewConcurrencyLimiter(cfg.StreamMaxConcurrentPerUser)
 	handler := stream.NewHandler(tokens, cache, limiter, cfg.AllowedOrigins, cfg.StreamChunkSizeBytes)
 	handler.SetDefaultQuality(cfg.StreamDefaultQuality)
+	handler.SetProxyURL(cfg.YtDlpProxy)
 
 	mux := http.NewServeMux()
 	mux.Handle("/health", handler.HealthHandler())

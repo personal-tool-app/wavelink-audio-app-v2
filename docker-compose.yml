@@ -80,6 +80,7 @@ services:
       - STREAM_BASE_URL=${STREAM_BASE_URL:-}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
       - YTDLP_POT_PROVIDER_URL=${YTDLP_POT_PROVIDER_URL:-}
+      - YTDLP_PROXY=${YTDLP_PROXY:-}
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-}
       - GOMEMLIMIT=${GOMEMLIMIT:-128MiB}
       - GOGC=${GOGC:-75}
@@ -237,6 +238,7 @@ services:
       - STREAM_SAVER_M4A_FORMAT=${STREAM_SAVER_M4A_FORMAT:-bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
       - YTDLP_POT_PROVIDER_URL=${YTDLP_POT_PROVIDER_URL:-}
+      - YTDLP_PROXY=${YTDLP_PROXY:-}
       - GOMEMLIMIT=${GOMEMLIMIT:-128MiB}
       - GOGC=${GOGC:-75}
     networks:
@@ -299,7 +301,44 @@ services:
         max-file: "2"
 
   # ============================================================================
-  # 6. CLOUDFLARE NAMED TUNNEL (Optional Zero Trust Tunnel)
+  # 6. CLOUDFLARE WARP SOCKS5/HTTP PROXY (Optional Clean Outbound IP for yt-dlp)
+  # Profile: warp, all
+  # ============================================================================
+  warp:
+    profiles:
+      - warp
+      - all
+    image: ${WARP_IMAGE:-ghcr.io/mon-ius/docker-warp-socks:v8}
+    container_name: wavelink-warp
+    restart: unless-stopped
+    labels:
+      - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=wavelink"
+    ports:
+      - "${WARP_BIND_IP:-127.0.0.1}:${WARP_PORT:-9091}:9091"
+    networks:
+      - wavelink-net
+    healthcheck:
+      test: ["CMD", "sh", "-c", "curl -x socks5h://127.0.0.1:9091 -fsSL https://www.cloudflare.com/cdn-cgi/trace | grep -q 'warp=on'"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 128M
+        reservations:
+          memory: 32M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+  # ============================================================================
+  # 7. CLOUDFLARE NAMED TUNNEL (Optional Zero Trust Tunnel)
   # Profile: tunnel, all
   # ============================================================================
   cloudflared:
@@ -321,7 +360,7 @@ services:
         max-file: "2"
 
   # ============================================================================
-  # 7. WATCHTOWER (Optional Auto-CD for Home Server / VPS)
+  # 8. WATCHTOWER (Optional Auto-CD for Home Server / VPS)
   # Profile: watchtower, all
   # ============================================================================
   watchtower:

@@ -80,13 +80,19 @@ CFG_PROFILES=$(get_env_val "COMPOSE_PROFILES" "")
 GHCR_USER=$(get_env_val "GHCR_USERNAME" "")
 GHCR_PASS=$(get_env_val "GHCR_TOKEN" "")
 POT_URL=$(get_env_val "YTDLP_POT_PROVIDER_URL" "")
+PROXY_URL=$(get_env_val "YTDLP_PROXY" "")
 
 HAS_POT=false
-POT_LABEL=""
+HAS_WARP=false
+EXTRA_LABEL=""
 CFG_PROFILES_COMPACT=",${CFG_PROFILES// /},"
 if [[ "$CFG_PROFILES_COMPACT" == *",pot,"* ]] || [[ -n "$POT_URL" ]]; then
     HAS_POT=true
-    POT_LABEL=" + PO Token Provider"
+    EXTRA_LABEL="${EXTRA_LABEL} + PO Token"
+fi
+if [[ "$CFG_PROFILES_COMPACT" == *",warp,"* ]] || [[ "$PROXY_URL" == *"warp:"* ]]; then
+    HAS_WARP=true
+    EXTRA_LABEL="${EXTRA_LABEL} + WARP Proxy"
 fi
 
 PROFILE_FLAG=""
@@ -94,18 +100,26 @@ if [[ "$MODE" == "--mode=fullstack" || "$MODE" == "fullstack" ]]; then
     PROFILE_FLAG="--profile fullstack"
     CFG_PROFILES="fullstack"
     if [ "$HAS_POT" = true ]; then
-        PROFILE_FLAG="--profile fullstack --profile pot"
-        CFG_PROFILES="fullstack,pot"
+        PROFILE_FLAG="${PROFILE_FLAG} --profile pot"
+        CFG_PROFILES="${CFG_PROFILES},pot"
     fi
-    echo "⚙️  Chế độ: FULLSTACK (Frontend Nginx + Backend Go + MySQL${POT_LABEL})"
+    if [ "$HAS_WARP" = true ]; then
+        PROFILE_FLAG="${PROFILE_FLAG} --profile warp"
+        CFG_PROFILES="${CFG_PROFILES},warp"
+    fi
+    echo "⚙️  Chế độ: FULLSTACK (Frontend Nginx + Backend Go + MySQL${EXTRA_LABEL})"
 elif [[ "$MODE" == "--mode=api" || "$MODE" == "api" ]]; then
     export COMPOSE_PROFILES=""
     CFG_PROFILES=""
     if [ "$HAS_POT" = true ]; then
-        PROFILE_FLAG="--profile pot"
-        CFG_PROFILES="pot"
+        PROFILE_FLAG="${PROFILE_FLAG} --profile pot"
+        CFG_PROFILES="${CFG_PROFILES:+${CFG_PROFILES},}pot"
     fi
-    echo "⚙️  Chế độ: API ONLY (Backend Go + MySQL${POT_LABEL})"
+    if [ "$HAS_WARP" = true ]; then
+        PROFILE_FLAG="${PROFILE_FLAG} --profile warp"
+        CFG_PROFILES="${CFG_PROFILES:+${CFG_PROFILES},}warp"
+    fi
+    echo "⚙️  Chế độ: API ONLY (Backend Go + MySQL${EXTRA_LABEL})"
 else
     echo "⚙️  Chế độ: Theo COMPOSE_PROFILES trong $ENV_FILE (${CFG_PROFILES:-api-only})"
 fi
